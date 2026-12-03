@@ -22,8 +22,8 @@ This plugin is not part of Strata and not made by its authors; it drives Strata'
    **Web UI** opens its chat page, **Monitor** shows what the GPU and CPU are doing, **Stop** frees the memory.
 
 **Before you start:** the plugin only runs models on a Strata that meets its safety requirements (see
-[Privacy](#privacy)): Strata 0.2.11 (2026-11-05) or newer. On an older Strata the plugin stops the server as soon as it
-starts, before it answers anything, and tells you why and what to change; updating Strata fixes it.
+[Privacy](#privacy)): Strata 0.2.11 (2026-11-05) or newer. On an older Strata the plugin does not start the model,
+and tells you why and what to change; updating Strata fixes it.
 
 That is all you need. To change how a model runs (context, port, VRAM headroom, ...), press **Edit** under
 "Your settings": see [Your model settings](#your-model-settings-patchesjson).
@@ -38,7 +38,7 @@ That is all you need. To change how a model runs (context, port, VRAM headroom, 
 | `findmnt`, `lsblk` (util-linux, on every Arch install) | the SSD bar in the mini monitor | the SSD bar is left out |
 | ROCm (AMD) or `nvidia-smi` (NVIDIA) | the measured "in use" VRAM | no "in use" line; the estimate stays |
 | a readable RAPL counter | CPU watts | "— W" (see [CPU power](#cpu-power)) |
-| a Strata that meets the plugin's safety requirements (see [Privacy](#privacy)) | starting models | the server is stopped as soon as it starts, before it answers anything, with the reason |
+| a Strata that meets the plugin's safety requirements (see [Privacy](#privacy)) | starting models | the model is not started, and the plugin says why |
 
 **Edit** uses `$VISUAL` or `$EDITOR`, else nvim (which Omarchy ships).
 
@@ -222,11 +222,13 @@ echo 'SUBSYSTEM=="powercap", ACTION=="add", RUN+="/usr/bin/chmod a+r /sys%p/ener
 - **What the plugin requires of Strata.** The plugin runs Strata as it is and does not change Strata's code or
   packages; it is maintained separately from Strata (report problems in Strata to Strata, see its
   [security policy](https://github.com/Niko1221/Strata/blob/main/SECURITY.md)). But it only keeps a model running
-  when the Strata that serves it is safe on these points. It checks them in the code and the Python the started
-  server actually runs (the server process's folder and interpreter, which can differ from the folder your models are
-  in). The moment the server process exists it is frozen (its whole process group: server, engine and picture
-  reader), so it answers nothing while the checks run; it continues only when they all pass. If one fails, or the
-  server already listens on its port, it is killed and the plugin says why. Required:
+  when the Strata that serves it is safe on these points. It checks them **before it starts anything**, in the code
+  and the Python the server will run on: the folder and interpreter of your `strata` command, which `strata runtime`
+  starts the server with (they can differ from the folder your models are in). If one fails, nothing is started, the
+  model that runs keeps running, and the plugin says why. The checks run once more on the server process that
+  actually starts, in case it is not the one expected: the moment it exists it is frozen (its whole process group:
+  server, engine and picture reader), so it answers nothing meanwhile, and it continues only when they all pass; if
+  one fails, or the server already listens on its port, it is killed. Required:
 
   | Requirement | Why | Fixed in Strata by | Your way out on an older Strata |
   |---|---|---|---|

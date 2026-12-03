@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Strata in the bar: the icon shows whether a model is served, the popup lists
@@ -23,7 +24,7 @@ Panel {
   readonly property bool idleStop: setting("idleStop", false) === true
   readonly property int idleStopMinutes: Math.max(1, Number(setting("idleStopMinutes", 30)))
   property bool updateAvailable: false   // the last check said so: the Update button installs instead of checking
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string fontName: bar ? bar.fontFamily : Style.font.family
 
   property var models: []          // [{ id, name, context, status, state, url }]
@@ -707,7 +708,7 @@ Panel {
           width: parent.width
           implicitHeight: outputText.implicitHeight + Style.space(16)
           radius: Style.space(6)
-          color: Style.normalFillFor(root.fg, Color.accent)
+          color: Style.normalFillFor(root.fg, Commons.Color.accent)
 
           Text {
             id: outputText
@@ -827,9 +828,9 @@ Panel {
     width: parent.width
     implicitHeight: rowText.implicitHeight + Style.space(12)
     radius: Style.space(6)
-    color: mouse.pressed ? Style.pressedFillFor(root.fg, Color.accent)
-      : (mouse.containsMouse || hasCursor) ? Style.hoverFillFor(root.fg, Color.accent)
-      : modelState !== "stopped" ? Style.selectedFillFor(root.fg, Color.accent)
+    color: mouse.pressed ? Style.pressedFillFor(root.fg, Commons.Color.accent)
+      : (mouse.containsMouse || hasCursor) ? Style.hoverFillFor(root.fg, Commons.Color.accent)
+      : modelState !== "stopped" ? Style.selectedFillFor(root.fg, Commons.Color.accent)
       : "transparent"
 
     Column {

@@ -348,22 +348,57 @@ def web_sends_links(root):
     return any(("startQuestion" in line or 'get("q")' in line) and "send(" in line for line in js.splitlines())
 
 
-def server_pillow(pid, root):
-    """(interpreter, Pillow version or "none") of the Python that runs the server, asked in the server's own
-    environment and folder; (interpreter, None) when it cannot be asked."""
+def proc_python(pid):
+    """(interpreter, environment) of process `pid`, or None: the interpreter as it was started (a venv's python, not
+    the binary it links to), else the executable."""
     try:
         argv0 = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode()
         exe = argv0 if os.path.isabs(argv0) else os.readlink(f"/proc/{pid}/exe")
         env = dict(kv.split("=", 1) for kv in Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace")
                    .split("\0") if "=" in kv)
     except OSError:
-        return None, None
+        return None
+    return exe, env
+
+
+def pillow_version(exe, env, root):
+    """Pillow's version, or "none", in interpreter `exe`, asked with environment `env` in folder `root`; None when
+    it cannot be asked."""
     code = "try:\n import PIL\nexcept ImportError:\n print('none')\nelse:\n print(PIL.__version__)"
     try:
         out = subprocess.run([exe, "-c", code], cwd=root, env=env, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return exe, None
-    return exe, (out.stdout.strip() or None) if out.returncode == 0 else None
+        return None
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
+def launch_python():
+    """(interpreter, environment, folder) that `strata runtime start` will serve with, or None, found before
+    anything is started.  The strata launcher ends in `exec "$PY" "$APP/strata.py"`, and the runtime starts its
+    host and the server on that same interpreter (sys.executable) in that folder (strata_control/runtime.py: ROOT,
+    cwd=ROOT).  So a short `runtime status` call shows both: once it runs as $PY, its command line is
+    [$PY, $APP/strata.py, ...] and its environment is the one the server inherits."""
+    try:
+        p = subprocess.Popen([*STRATA, "runtime", "status", "--json"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    try:
+        while p.poll() is None:
+            try:
+                argv = Path(f"/proc/{p.pid}/cmdline").read_bytes().split(b"\0")
+            except OSError:
+                return None
+            if len(argv) > 1 and argv[1].endswith(b"/strata.py"):
+                py = proc_python(p.pid)
+                if py is None:
+                    return None
+                return (*py, os.path.realpath(os.path.dirname(argv[1].decode())))
+            time.sleep(0.001)
+        return None
+    finally:
+        p.kill()
+        p.wait()
 
 
 def pillow_safe(version):
@@ -386,15 +421,17 @@ def serving_process(profile):
         return None
 
 
-def refusals(cfg, pid, root):
-    """Why the server of a model with run config `cfg` must not keep running, checked in its code and its Python."""
+def refusals(cfg, python, root):
+    """Why a model with run config `cfg` must not be served by the Strata code in `root` on `python` (interpreter,
+    environment; None when unknown)."""
     why = []
     if web_sends_links(root):
         why.append(f"Strata's web page ({root}/serve/web/app.js) sends a question from a /?q=... link by itself, with "
                    "the browser's saved API key and MCP tools, so any link can run a request. Use a Strata whose page "
                    "only fills in the question (Niko1221/Strata#4221).")
     if cfg.get("vision"):
-        exe, version = server_pillow(pid, root)
+        exe = python[0] if python else None
+        version = pillow_version(*python, root) if python else None
         if not pillow_safe(version):
             why.append(f"the picture reader is on, and the Python that runs the server ({exe or 'unknown'}) has Pillow "
                        f"{version or '(could not tell)'}, which has known image-decoding vulnerabilities "
@@ -442,14 +479,24 @@ def start(mid):
     if mid not in apply([mid]):
         sys.exit(f"{mid} not started: its profile {profile_name(mid)} is not this tool's (see above)")
     cfg = json.loads((CONFIGS / f"{mid}.json").read_text())
-    stop()
     name = profile_name(mid)
+    # Checked before anything starts, on the Python and the Strata folder the server will run on: a server that would
+    # fail never exists, and the running model is left alone.
+    try:
+        will = launch_python()
+        why = refusals(cfg, will[:2], will[2]) if will else [
+            f"could not tell which Python and Strata folder would serve it (from: {' '.join(STRATA)} runtime status)."]
+    except Exception as e:                      # a check that cannot run is a refusal
+        why = [f"the safety checks failed: {e}"]
+    if why:
+        sys.exit(f"{mid} not started, because\n- " + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
+    stop()
     print(f"starting {mid}, loading can take a few minutes ...", flush=True)
     p = subprocess.Popen([*STRATA, "runtime", "start", "--profile", name, "--wait", "600"])
-    # Which code and which Python serve is only certain once the server process exists.  The moment it does, it is
-    # frozen (SIGSTOP on its process group: the server, its engine and picture reader), so it takes no request while
-    # the checks run; it continues only when they pass, else it is killed.  It loads the model before it opens its
-    # port (serve/server.py), so it is frozen long before that; one already listening is refused all the same.
+    # The same checks again on the process that actually serves, in case it is not what launch_python() saw.  The
+    # moment it exists it is frozen (SIGSTOP on its process group: the server, its engine and picture reader), so it
+    # takes no request while they run; it continues only when they pass, else it is killed.  One already listening on
+    # its port is refused too.
     proc, deadline = None, time.monotonic() + 120
     while proc is None and p.poll() is None and time.monotonic() < deadline:
         proc = serving_process(name)
@@ -462,7 +509,7 @@ def start(mid):
     if proc:
         signal_server(proc[0], signal.SIGSTOP)
         try:
-            why = refusals(cfg, *proc)
+            why = refusals(cfg, proc_python(proc[0]), proc[1])
             if listening(proc[0]):
                 why.append("the server opened its port before it could be checked.")
         except Exception as e:                  # a check that cannot run is a refusal
