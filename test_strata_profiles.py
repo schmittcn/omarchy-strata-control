@@ -1,5 +1,6 @@
 # python3 test_strata_profiles.py: the patch rules on a fresh setup-style config
 import importlib.util
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True   # no __pycache__ in the plugin folder
@@ -87,21 +88,74 @@ with tempfile.TemporaryDirectory() as d:
 # Pillow in the server's Python: 13+ or none; anything else (or unknown) refuses a model with the picture reader on
 assert sp.pillow_safe("13.0.0") and sp.pillow_safe("14.1") and sp.pillow_safe("none")
 assert not sp.pillow_safe("12.3.0") and not sp.pillow_safe(None) and not sp.pillow_safe("")
-exe, version = sp.server_pillow(os.getpid(), os.getcwd())             # asks this very process's Python
+exe, env = sp.proc_python(os.getpid())                                 # this very process's Python
+version = sp.pillow_version(exe, env, os.getcwd())
 assert exe and version and (version == "none" or version[0].isdigit()), (exe, version)
-assert sp.server_pillow(2**22 + 12345, "/") == (None, None)            # no such process
+assert sp.proc_python(2**22 + 12345) is None                           # no such process
+assert sp.pillow_version("/nonexistent/python", {}, "/") is None
 
 with tempfile.TemporaryDirectory() as d:
     (Path(d) / "serve" / "web").mkdir(parents=True)
     (Path(d) / "serve" / "web" / "app.js").write_text("// no ?q= shortcut\n")
-    real_pillow = sp.server_pillow
-    sp.server_pillow = lambda pid, root: ("/py", "12.3.0")
-    assert sp.refusals({"args": []}, 1, d) == []                         # picture reader off: Pillow does not matter
-    assert len(sp.refusals({"vision": {"mmproj": "m"}}, 1, d)) == 1
-    sp.server_pillow = lambda pid, root: ("/py", "13.0.0")
-    assert sp.refusals({"vision": {"mmproj": "m"}}, 1, d) == []
-    assert len(sp.refusals({"images": {"exe": "sd-cli"}}, 1, d)) == 1     # no serve/images.py here
-    sp.server_pillow = real_pillow
+    real_pillow = sp.pillow_version
+    sp.pillow_version = lambda exe, env, root: "12.3.0"
+    assert sp.refusals({"args": []}, ("/py", {}), d) == []                # picture reader off: Pillow does not matter
+    assert len(sp.refusals({"vision": {"mmproj": "m"}}, ("/py", {}), d)) == 1
+    assert len(sp.refusals({"vision": {"mmproj": "m"}}, None, d)) == 1    # Python unknown: refused
+    sp.pillow_version = lambda exe, env, root: "13.0.0"
+    assert sp.refusals({"vision": {"mmproj": "m"}}, ("/py", {}), d) == []
+    assert len(sp.refusals({"images": {"exe": "sd-cli"}}, ("/py", {}), d)) == 1   # no serve/images.py here
+    sp.pillow_version = real_pillow
+
+# launch_python: the Python, environment and folder a launcher like Strata's (`exec "$PY" "$APP/strata.py"`) runs
+with tempfile.TemporaryDirectory() as d:
+    app = Path(d) / "app"
+    (app / "bin").mkdir(parents=True)
+    (app / "strata.py").write_text("import time; time.sleep(5)\n")
+    (app / "bin" / "strata").write_text(f'#!/bin/sh\nAPP={app}\nPY={sys.executable}\nMARK=1; export MARK\n'
+                                        'exec "$PY" "$APP/strata.py" "$@"\n')
+    (app / "bin" / "strata").chmod(0o755)
+    real_cli = sp.STRATA
+    sp.STRATA = [str(app / "bin" / "strata")]
+    exe, env, root = sp.launch_python()
+    assert exe == sys.executable and env.get("MARK") == "1" and root == os.path.realpath(app), (exe, root)
+    sp.STRATA = [str(app / "bin" / "missing")]
+    assert sp.launch_python() is None                                   # no such command
+    sp.STRATA = ["true"]
+    assert sp.launch_python() is None                                   # never runs strata.py
+    sp.STRATA = real_cli
+
+# start: a model that would be refused is never started, and what runs is not stopped
+with tempfile.TemporaryDirectory() as d:
+    saved = {k: getattr(sp, k) for k in ("CONFIGS", "models", "apply", "launch_python", "pillow_version", "stop")}
+    calls = []
+    sp.CONFIGS = Path(d)
+    (Path(d) / "m.json").write_text(json.dumps({"vision": {"mmproj": "x"}}))
+    (Path(d) / "serve" / "web").mkdir(parents=True)
+    (Path(d) / "serve" / "web" / "app.js").write_text("// fills in only\n")
+    sp.models = lambda: [{"id": "m"}]
+    sp.apply = lambda ids: ids
+    sp.launch_python = lambda: ("/py", {}, d)
+    sp.pillow_version = lambda exe, env, root: "12.3.0"
+    sp.stop = lambda: calls.append("stop")
+    real_popen, subprocess.Popen = subprocess.Popen, lambda *a, **k: calls.append("popen")
+    try:
+        try:
+            sp.start("m")
+            raise AssertionError("started")
+        except SystemExit as e:
+            assert "not started" in str(e) and "Pillow 12.3.0" in str(e), e
+        assert calls == [], calls                                           # nothing stopped, nothing launched
+        sp.launch_python = lambda: None
+        try:
+            sp.start("m")
+        except SystemExit as e:
+            assert "could not tell which Python" in str(e), e
+        assert calls == [], calls
+    finally:
+        subprocess.Popen = real_popen
+        for k, v in saved.items():
+            setattr(sp, k, v)
 
 # the server is frozen while it is checked: its whole group (own session, as `strata runtime` starts it)
 import signal
