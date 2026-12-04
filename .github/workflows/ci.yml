@@ -5,14 +5,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
         with:
           python-version: "3.14"
       - name: Patch rules
         run: python3 test_strata_profiles.py
       - name: Manifest
-        # the same script the omarchy package installs; bump the tag with Omarchy
+        # the same script the omarchy package installs, at Omarchy v4.5.0's commit; bump commit and hash together
         run: |
-          curl -fsSL https://raw.githubusercontent.com/basecamp/omarchy/v4.5.0/bin/omarchy-plugin-validate -o /tmp/validate
-          bash /tmp/validate .
+          curl -fsSL https://raw.githubusercontent.com/basecamp/omarchy/ac2690cd7be4f47e4a255f5e2e78d904d436b068/bin/omarchy-plugin-validate -o "$RUNNER_TEMP/validate"
+          echo "b6f6aba33a329a5ccd339050fbb2ce82272b791dd1f0d6a28c1837caa035b8c4  $RUNNER_TEMP/validate" | sha256sum -c -
+          bash "$RUNNER_TEMP/validate" .

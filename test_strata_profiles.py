@@ -282,4 +282,26 @@ with tempfile.TemporaryDirectory() as d:
         assert stopped == ["omarchy-b"], stopped
     finally:
         sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.models, sp.strata_json, sp.strata = real
+# clean: removes only our profiles; one pointing elsewhere or unreadable stays, and nothing of it is stopped
+with tempfile.TemporaryDirectory() as d:
+    real = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES, sp.strata)
+    sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES = Path(d) / "p", Path(d) / "r", Path(d) / "c", Path(d) / "patches.json"
+    for f in (sp.PROFILES, sp.RUNTIME, sp.CONFIGS):
+        f.mkdir()
+    (sp.CONFIGS / "b.json").write_text("{}")
+    (sp.PROFILES / "omarchy-a.json").write_text(json.dumps({"source_config": "/home/u/mine/a.json"}))
+    (sp.PROFILES / "omarchy-b.json").write_text(json.dumps({"source_config": str(sp.CONFIGS / "b.json")}))
+    (sp.PROFILES / "omarchy-c.json").write_text("not json")
+    for n in "abc":
+        (sp.RUNTIME / f"omarchy-{n}.json").write_text("{}")
+    stopped = []
+    sp.strata = lambda *a, **k: stopped.append(a[3])
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            sp.clean()
+        assert stopped == ["omarchy-b"], stopped
+        assert sorted(p.name for p in sp.PROFILES.iterdir()) == ["omarchy-a.json", "omarchy-c.json"]
+        assert not sp.CONFIGS.exists()
+    finally:
+        sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES, sp.strata = real
 print("ok")

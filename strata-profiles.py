@@ -764,7 +764,11 @@ def clean():
     server logs.  A same-named profile pointing elsewhere is the person's and stays, and so does patches.json."""
     for prof in sorted(PROFILES.glob(f"{PREFIX}*.json")):
         name = prof.stem
-        if not ours(json.loads(prof.read_text()), CONFIGS / "x.json"):
+        try:
+            mine = ours(json.loads(prof.read_text()), CONFIGS / "x.json")
+        except (OSError, ValueError):
+            mine = False                        # unreadable: not shown to be ours, like status()
+        if not mine:
             print(f"{name}: not this tool's, left alone")
             continue
         if (RUNTIME / f"{name}.json").exists():
