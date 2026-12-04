@@ -168,8 +168,12 @@ keep VRAM free:
 ### How it works
 
 **Apply** (also done right before a model starts) copies each run config to `~/.config/strata/configs/<id>-<hash>.json`
-with your settings on top, and points a Strata profile named `omarchy-<id>` at that copy. Models start and stop with
-`strata runtime --profile omarchy-<id>`; the next start applies again. The plugin writes a copy once and never changes
+with your settings on top, and points a Strata profile named `omarchy-<id>` at that copy. Models stop with
+`strata runtime stop --profile omarchy-<id>`. They start through Strata's management bridge
+(`python -m strata_control.management`, the way Strata's desktop app starts a profile): the plugin asks Strata for its
+start plan, checks exactly the run config bytes that plan names, and starts with the plan's profile revision and
+source digest pinned, so Strata refuses the start if either changed after the check (also when it starts again on the
+previous engine). The next start applies again. The plugin writes a copy once and never changes
 or deletes it: new settings make a new copy (its name carries a hash of what it was generated from), so a profile
 elsewhere that uses an older copy keeps working. Strata itself may rewrite a copy before a start, when a path in it
 names a version folder an update removed; the same settings then keep using that copy as Strata left it. Old copies are
