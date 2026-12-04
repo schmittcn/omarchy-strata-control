@@ -1,5 +1,6 @@
 # python3 test_strata_profiles.py: the patch rules on a fresh setup-style config
 import importlib.util
+import re
 import subprocess
 import sys
 
@@ -37,9 +38,14 @@ assert not sp.ours("omarchy-x", "/home/u/Strata/strata-x.json")              # p
 assert not sp.ours("omarchy-x", str(sp.CONFIGS / "y.json"))                  # our folder, another model's copy
 assert not sp.ours("my-y", str(sp.CONFIGS / "y.json"))                       # the person's profile on our copy
 assert not sp.ours("omarchy-y", None) and not sp.ours("omarchy-y", str(sp.CONFIGS / "y.txt"))
+# 0.3.7 copies carry their content's hash: configs/<id>-<12 hex>.json, for that id only
+h = sp.config_path("y", "{}\n")
+assert h.parent == sp.CONFIGS and re.fullmatch(r"y-[0-9a-f]{12}\.json", h.name) and sp.ours("omarchy-y", str(h))
+assert sp.config_path("y", "{}\n") == h and sp.config_path("y", "{ }\n") != h
+assert not sp.ours("omarchy-x", str(h)) and not sp.ours("omarchy-y", str(sp.CONFIGS / "y-nothex12345.json"))
 
 # the patched copies can hold an api_key: owner-only, also when they replace an older world-readable file
-import contextlib, io, json, os, tempfile
+import contextlib, io, json, os, re, tempfile
 from pathlib import Path
 os.umask(0o022)
 with tempfile.TemporaryDirectory() as d:
@@ -132,13 +138,14 @@ with tempfile.TemporaryDirectory() as d:
 
 # start: a model that would be refused is never started, and what runs is not stopped
 with tempfile.TemporaryDirectory() as d:
-    saved = {k: getattr(sp, k) for k in ("CONFIGS", "models", "apply", "launch_python", "pillow_version", "stop")}
+    saved = {k: getattr(sp, k) for k in ("CONFIGS", "models", "apply", "launch_python", "pillow_version", "stop", "profiles")}
     calls = []
     sp.CONFIGS = Path(d)
     (Path(d) / "m.json").write_text(json.dumps({"vision": {"mmproj": "x"}}))
     (Path(d) / "serve" / "web").mkdir(parents=True)
     (Path(d) / "serve" / "web" / "app.js").write_text("// fills in only\n")
     sp.models = lambda: [{"id": "m"}]
+    sp.profiles = lambda: {"omarchy-m": {"source_config": str(Path(d) / "m.json"), "revision": "r"}}
     sp.apply = lambda ids: ids
     sp.launch_python = lambda: ("/py", {}, d)
     sp.pillow_version = lambda exe, env, root: "12.3.0"
@@ -258,10 +265,15 @@ class FakeStrata:
             return {"ok": True, "profile": {"id": a[2], "source_config": self.profs[a[2]], "overrides": {}}}
         if a[:2] == ("runtime", "status"):
             n = a[3]
+            if self.running.get(n) == "?":
+                return {}                                                     # no answer
             return {"state": "ready", "instance_id": f"i-{n}-{self.running[n]}", "profile_revision": self.running[n]} \
                 if n in self.running else {"state": "stopped"}
         return {}
     def run(self, *a, **k):
+        self.calls = getattr(self, "calls", []) + [a]
+        if a[:2] == ("profile", "create") or a[:2] == ("profile", "use-config"):
+            self.profs[a[2]] = a[4]
         if a[:2] == ("runtime", "stop"):
             self.stopped.append(a[3])
             self.running.pop(a[3], None)
@@ -355,10 +367,74 @@ with tempfile.TemporaryDirectory() as d:
         assert sorted(p.name for p in sp.PROFILES.iterdir()) == ["launch-q.json", "my-shared.json", "omarchy-b.json",
                                                                 "omarchy-c.json", "omarchy-d.json", "omarchy-x.json"]
         assert sorted(p.name for p in sp.RUNTIME.iterdir()) == ["omarchy-b.json", "omarchy-c.server.log", "omarchy-d.server.log"]
-        assert sorted(p.name for p in sp.CONFIGS.iterdir()) == ["c.json", "d.json", "shared.json"] and sp.PATCHES.exists()
-        assert not sp.STARTED.exists()
+        # every copy stays (a profile in a folder Strata does not list may use one), and so does the started record
+        # while a server of ours may still be out there (omarchy-d's name runs elsewhere)
+        assert sorted(p.name for p in sp.CONFIGS.iterdir()) == ["a.json", "b.json", "c.json", "d.json", "shared.json"]
+        assert sp.PATCHES.exists() and sp.STARTED.exists() and "rm -r" in out.getvalue()
         assert "omarchy-b: stopped, but its file is not in" in out.getvalue()
     finally:
         sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES = real
         sp.STARTED = real_started
+# no runtime status from Strata ("?"): never taken as stopped; stop, clean and start leave that profile alone
+with tempfile.TemporaryDirectory() as d:
+    real, real_started = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED
+    sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.STARTED = Path(d) / "p", Path(d) / "r", Path(d) / "c", Path(d) / "s.json"
+    for f in (sp.PROFILES, sp.RUNTIME, sp.CONFIGS):
+        f.mkdir()
+    try:
+        c = str(sp.CONFIGS / "u.json")
+        Path(c).write_text("{}")
+        (sp.PROFILES / "omarchy-u.json").write_text(json.dumps({"source_config": c}))
+        (sp.RUNTIME / "omarchy-u.server.log").write_text("")
+        sp.STARTED.write_text("{}")
+        with FakeStrata({"omarchy-u": c}, {"omarchy-u": "?"}) as f:
+            assert sp.live({}) is None and sp.live({"state": "stopped"}) is False and sp.live({"state": "ready"})
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sp.stop()
+                sp.clean()
+            assert f.stopped == [] and "no runtime status" in out.getvalue()
+            assert (sp.PROFILES / "omarchy-u.json").exists() and (sp.RUNTIME / "omarchy-u.server.log").exists()
+            assert sp.STARTED.exists()
+            real_apply, real_checks = sp.apply, (sp.launch_python, sp.refusals)
+            sp.apply, sp.launch_python, sp.refusals = lambda ids=None: set(ids), lambda: ("py", {}, "/s"), lambda *a: []
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sp.start("u")
+                raise AssertionError("started with the state unknown")
+            except SystemExit as e:
+                assert "no runtime status" in str(e), e
+            finally:
+                sp.apply, (sp.launch_python, sp.refusals) = real_apply, real_checks
+    finally:
+        (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED = real, real_started
+
+# apply: each version of a copy is a new file, never a rewrite, so a profile Strata does not list keeps its config;
+# a copy changed by hand is left alone and that model is not applied
+with tempfile.TemporaryDirectory() as d:
+    real = (sp.CONFIGS, sp.PATCHES)
+    sp.CONFIGS, sp.PATCHES = Path(d) / "c", Path(d) / "patches.json"
+    src = Path(d) / "strata-m.json"
+    src.write_text(json.dumps({"args": ["--native", "m.gguf"]}))
+    try:
+        with FakeStrata({}, {}) as f:
+            sp.models = lambda: [{"id": "m", "source_config": str(src)}]
+            sp.PATCHES.write_text(json.dumps({"m": {"args": {"--kv": "q8_0"}}}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sp.apply() == {"m"}
+            first = Path(f.profs["omarchy-m"])
+            assert sp.ours("omarchy-m", str(first)) and "q8_0" in first.read_text()
+            assert first.stat().st_mode & 0o777 == 0o600
+            body = first.read_text()
+            sp.PATCHES.write_text(json.dumps({"m": {"args": {"--kv": "int8"}}}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sp.apply() == {"m"}
+            second = Path(f.profs["omarchy-m"])
+            assert second != first and first.read_text() == body and "int8" in second.read_text()
+            assert ("profile", "use-config", "omarchy-m", "--from-config", str(second), "--quiet") in f.calls
+            second.write_text("{}")                                         # changed by hand
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                assert sp.apply() == set()
+            assert second.read_text() == "{}" and "changed by hand" in out.getvalue()
+    finally:
+        sp.CONFIGS, sp.PATCHES = real
 print("ok")
