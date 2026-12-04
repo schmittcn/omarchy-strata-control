@@ -171,8 +171,8 @@ keep VRAM free:
 your settings on top, and points a Strata profile named `omarchy-<id>` at that copy. Models start and stop with
 `strata runtime --profile omarchy-<id>`. Strata's updates never touch the copies; the next start applies again.
 
-A profile named `omarchy-<id>` that points anywhere else is yours: the plugin leaves it alone, says so, and does not
-start that model.
+A profile named `omarchy-<id>` that points anywhere else is yours: the plugin leaves it alone, says so, does not
+start that model, and never shows it as running or stops it (Start of another model, Stop, idle stop).
 
 ## A source checkout or fork
 

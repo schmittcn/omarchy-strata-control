@@ -283,9 +283,18 @@ def apply(ids=None):
 
 
 def status(mid):
+    """The runtime status of this tool's profile for `mid`; {} when it is stopped or the profile is not ours.
+    Stop, idle stop and the model list all go through here, so a same-named profile of the person's is never
+    reported, measured or stopped."""
     name = profile_name(mid)
-    if not (PROFILES / f"{name}.json").exists() or not (RUNTIME / f"{name}.json").exists():
+    prof = PROFILES / f"{name}.json"
+    if not prof.exists() or not (RUNTIME / f"{name}.json").exists():
         return {}
+    try:
+        if not ours(json.loads(prof.read_text()), CONFIGS / f"{mid}.json"):
+            return {}
+    except (OSError, ValueError):
+        return {}                               # unreadable: not shown to be ours
     return strata_json("runtime", "status", "--profile", name)
 
 
