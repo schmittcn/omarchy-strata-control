@@ -260,4 +260,26 @@ assert run_idle(30, quiet) == [("runtime", "stop", "--profile", "omarchy-b", "--
 assert run_idle(45, quiet) == []                                                   # not idle long enough
 assert run_idle(30, {**quiet, "work": {"active": 1}}) == []                        # a request runs
 assert run_idle(30, quiet, inst="other") == []                                     # the snapshot is another server's
+# a same-named profile that points elsewhere is the person's: never reported or stopped (only ours, "b", is)
+with tempfile.TemporaryDirectory() as d:
+    real = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.models, sp.strata_json, sp.strata)
+    sp.PROFILES, sp.RUNTIME, sp.CONFIGS = Path(d) / "p", Path(d) / "r", Path(d) / "c"
+    for f in (sp.PROFILES, sp.RUNTIME):
+        f.mkdir()
+    (sp.PROFILES / "omarchy-a.json").write_text(json.dumps({"source_config": "/home/u/mine/a.json"}))
+    (sp.PROFILES / "omarchy-b.json").write_text(json.dumps({"source_config": str(sp.CONFIGS / "b.json")}))
+    (sp.PROFILES / "omarchy-c.json").write_text("not json")
+    for n in "abc":
+        (sp.RUNTIME / f"omarchy-{n}.json").write_text("{}")
+    stopped = []
+    sp.models = lambda: [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    sp.strata_json = lambda *a: {"state": "ready"}
+    sp.strata = lambda *a, **k: stopped.append(a[3])
+    try:
+        assert [sp.state(m) for m in "abc"] == ["stopped", "ready", "stopped"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            sp.stop()
+        assert stopped == ["omarchy-b"], stopped
+    finally:
+        sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.models, sp.strata_json, sp.strata = real
 print("ok")
