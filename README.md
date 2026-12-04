@@ -169,16 +169,20 @@ keep VRAM free:
 
 **Apply** (also done right before a model starts) copies each run config to `~/.config/strata/configs/<id>-<hash>.json`
 with your settings on top, and points a Strata profile named `omarchy-<id>` at that copy. Models start and stop with
-`strata runtime --profile omarchy-<id>`. Strata's updates never touch the copies; the next start applies again. A copy
-is never changed or deleted once written: new settings make a new copy (its name carries a hash of its content), so a
-profile elsewhere that uses an older copy keeps working. Old copies are a few KB each.
+`strata runtime --profile omarchy-<id>`; the next start applies again. The plugin writes a copy once and never changes
+or deletes it: new settings make a new copy (its name carries a hash of what it was generated from), so a profile
+elsewhere that uses an older copy keeps working. Strata itself may rewrite a copy before a start, when a path in it
+names a version folder an update removed; the same settings then keep using that copy as Strata left it. Old copies are
+a few KB each.
 
 A profile is the plugin's only when it is named `omarchy-<id>` and points at one of the plugin's copies for that same
 model (`configs/<id>-<hash>.json`, or `configs/<id>.json` from before 0.3.7). Any other is yours: the plugin leaves it alone, says so, does not start that model, and never shows
 it as running or stops it (Start of another model, Stop, idle stop). It decides this from `strata profile list`, so it
 looks at the profiles Strata really uses, also when `STRATA_PROFILE_DIR` moves them. A running server counts as the
-plugin's only when it runs the current revision of the plugin's profile or the plugin started it; one of the same name
-started from a profile elsewhere is never shown, stopped or signalled, and Start refuses to run over it. When Strata does
+plugin's only when the plugin started it (Start, from the bar or `strata-profiles start`). One the plugin did not start
+is never shown, stopped or signalled, and Start refuses to run over it: also one started with
+`strata runtime start --profile omarchy-<id>` from a terminal, and one from an identical profile in another
+`STRATA_PROFILE_DIR` (Strata gives both the same revision, so nothing else tells them apart). When Strata does
 not report whether a server runs, the plugin does not guess "stopped": Start, Stop and `clean` leave that profile alone.
 
 ## A source checkout or fork
@@ -275,11 +279,11 @@ strata-profiles clean          stop and remove the plugin's profiles and logs (c
 | Path | What |
 |---|---|
 | `~/.config/strata/patches.json` | Your settings. |
-| `~/.config/strata/configs/<id>-<hash>.json` | The patched run configs (a new one per change by Apply; do not edit: an edited copy is no longer used). Readable by you only, like Strata's own profiles: a run config can hold the server's `api_key`. |
+| `~/.config/strata/configs/<id>-<hash>.json` | The patched run configs (a new one per change by Apply; do not edit: the same settings keep using the copy as it is). Readable by you only, like Strata's own profiles: a run config can hold the server's `api_key`. |
 | `~/.config/strata/profiles/omarchy-<id>.json` | The plugin's Strata profiles, one per model. |
 | `~/.local/state/strata/runtime/omarchy-<id>.server.log` | The server log (**Log**). |
 | `strata-<id>.log` in the Strata folder | The engine log: placement, VRAM, speed. |
-| `~/.local/state/strata-control/started.json` | The servers the plugin started (owner-only), so a model it started stays its own after Apply. |
+| `~/.local/state/strata-control/started.json` | The servers the plugin started (owner-only): the only ones it shows, stops or signals. |
 | `~/.config/omarchy/shell.json` | The widget settings. |
 
 ## Troubleshooting

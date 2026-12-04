@@ -76,8 +76,19 @@ sp.strata_json = lambda *a: {"child_pid": os.getpid()}
 assert sp.serving_process("p") == (os.getpid(), os.getcwd())
 sp.strata_json = lambda *a: {"state": "stopped", "child_pid": None}
 assert sp.serving_process("p") is None
-sp.strata_json = lambda *a: {"child_pid": os.getpid(), "profile_revision": "r2"}       # same name, other revision
-assert sp.serving_process("p", "r1") is None and sp.serving_process("p", "r2") == (os.getpid(), os.getcwd())
+# with a marker, only the server this start launched counts: its environment carries the marker (launched_by)
+import subprocess as _sp
+kid = _sp.Popen([sys.executable, "-c", "print(1, flush=True); import time; time.sleep(30)"],
+                env={**os.environ, sp.LAUNCH_ENV: "m1"}, stdout=_sp.PIPE)
+kid.stdout.readline()                                                    # running its own program (environ is its own)
+try:
+    sp.strata_json = lambda *a: {"child_pid": kid.pid}
+    assert sp.launched_by(kid.pid, "m1") and not sp.launched_by(kid.pid, "m2") and not sp.launched_by(os.getpid(), "m1")
+    assert sp.serving_process("p", "m1") == (kid.pid, os.getcwd()) and sp.serving_process("p", "m2") is None
+    assert not sp.launched_by(None, "m1")
+finally:
+    kid.kill()
+    kid.wait()
 sp.strata_json = real
 
 # /?q= links: the page may fill in the question, not send it (Niko1221/Strata#4221); unreadable counts as sending
@@ -254,9 +265,11 @@ assert run_idle(30, quiet, inst="other") == []                                  
 class FakeStrata:
     """profs: {name: config}, each at revision "r-<name>"; running: names on that revision, or {name: other revision}
     for a server of the same name started from a profile elsewhere (the runtime folder is shared)."""
-    def __init__(self, profs, running, ok=True):
+    def __init__(self, profs, running, ok=True, started=None):
         self.profs, self.ok, self.stopped = profs, ok, []
         self.running = running if isinstance(running, dict) else {n: f"r-{n}" for n in running}
+        # what this tool started (STARTED): by default the servers on our own profile's revision
+        self.started = {n for n, r in self.running.items() if r == f"r-{n}"} if started is None else set(started)
     def json(self, *a):
         if a[:2] == ("profile", "list"):
             return {"ok": True, "profiles": [{"id": n, "source_config": c, "revision": f"r-{n}"}
@@ -278,6 +291,8 @@ class FakeStrata:
             self.stopped.append(a[3])
             self.running.pop(a[3], None)
     def __enter__(self):
+        if self.started:
+            sp.STARTED.write_text(json.dumps({n: f"i-{n}-{self.running[n]}" for n in self.started}))
         self.real = (sp.strata_json, sp.strata, sp.models)
         sp.strata_json, sp.strata = self.json, self.run
         sp.models = lambda: [{"id": n.removeprefix("omarchy-"), "source_config": "/s/x.json"} for n in self.profs if n.startswith("omarchy-")]
@@ -306,6 +321,15 @@ with tempfile.TemporaryDirectory() as d:
             assert sp.status("b", sp.profiles(), poll=True) == {}
             (sp.RUNTIME / "omarchy-b.json").write_text("{}")
             assert sp.status("b", sp.profiles(), poll=True)["state"] == "ready"
+        # an identical profile elsewhere has the same revision (Strata hashes the content only): a server on our own
+        # revision that this tool did not start is not ours either; not shown, not stopped (review of eba50dd)
+        sp.STARTED = Path(d) / "started.json"
+        sp.STARTED.write_text("{}")
+        with FakeStrata({"omarchy-b": C("b")}, {"omarchy-b"}, started=[]) as f:
+            assert f.running["omarchy-b"] == "r-omarchy-b" and sp.status("b", sp.profiles()) == {}
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sp.stop()
+            assert f.stopped == [] and "this tool did not start" in out.getvalue()
         # a server of our profile's name started from a profile elsewhere runs on another revision: not ours, so it is
         # neither shown nor stopped, and start refuses instead of freezing it; one this tool started stays ours after
         # Apply moved the profile to a new revision
@@ -314,7 +338,7 @@ with tempfile.TemporaryDirectory() as d:
             assert sp.status("b", sp.profiles()) == {}
             with contextlib.redirect_stdout(io.StringIO()):
                 sp.stop()
-            assert f.stopped == [] and not sp.mine("omarchy-b", {"state": "ready"}, {"revision": None})
+            assert f.stopped == [] and not sp.mine("omarchy-b", {"state": "ready"})
             sp.STARTED.write_text(json.dumps({"omarchy-b": "i-omarchy-b-r-elsewhere"}))
             assert sp.status("b", sp.profiles())["state"] == "ready"
             sp.STARTED.unlink()
@@ -431,10 +455,12 @@ with tempfile.TemporaryDirectory() as d:
             second = Path(f.profs["omarchy-m"])
             assert second != first and first.read_text() == body and "int8" in second.read_text()
             assert ("profile", "use-config", "omarchy-m", "--from-config", str(second), "--quiet") in f.calls
-            second.write_text("{}")                                         # changed by hand
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                assert sp.apply() == set()
-            assert second.read_text() == "{}" and "changed by hand" in out.getvalue()
+            second_body = second.read_text()
+            second.write_text(second_body.replace("m.gguf", "/new/version/m.gguf"))    # Strata's repair before a start
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert sp.apply() == {"m"}                                   # not refused, and no new file: that copy as it is
+            assert Path(f.profs["omarchy-m"]) == second and "/new/version/m.gguf" in second.read_text()
+            assert len(list(sp.CONFIGS.iterdir())) == 2
     finally:
         sp.CONFIGS, sp.PATCHES = real
 print("ok")
