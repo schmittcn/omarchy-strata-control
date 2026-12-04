@@ -63,6 +63,7 @@ RUNTIME = Path(os.environ.get("STRATA_RUNTIME_DIR")
                or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata" / "runtime").expanduser()
 # the instances this tool started, {profile: instance id}: the only servers it reports, stops or signals
 LAUNCH_ENV = "STRATA_CONTROL_LAUNCH"
+LAUNCH_LIMIT = 3600   # seconds a start is followed: Strata's engine check before the host (minutes) + its 600 s wait
 STARTED = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata-control" / "started.json"
 os.environ["PATH"] = f"{Path.home()}/.local/bin:{os.environ.get('PATH', '')}"
 
@@ -377,7 +378,7 @@ def stop():
             print(f"{name}: Strata gave no runtime status: left alone", flush=True)
         elif live(st) and mine(name, st):
             print(f"stopping {name.removeprefix(PREFIX)} ...", flush=True)
-            strata("runtime", "stop", "--profile", name, "--wait", "60")
+            stop_exact(name, st)
         elif live(st):
             print(f"{name}: a server of this name runs that this tool did not start: left alone", flush=True)
 
@@ -404,8 +405,7 @@ def idle_stop(minutes):
         if (snap.get("instance") or {}).get("id") != st.get("instance_id"):
             return                              # the snapshot is of another server than ours: leave it
         idle = idle_seconds(snap, time.time())
-        if idle is not None and idle >= minutes * 60:
-            strata("runtime", "stop", "--profile", profile_name(m["id"]), "--wait", "60")
+        if idle is not None and idle >= minutes * 60 and stop_exact(profile_name(m["id"]), st):
             print(f"{m['id']}: stopped after {round(idle / 60)} min without a request", flush=True)
         return
 
@@ -493,18 +493,56 @@ def pillow_safe(version):
     return bool(m) and int(m.group(1)) >= 13
 
 
-def serving_process(profile, marker=None):
-    """(pid, folder) of the profile's server process, or None.  Strata's runtime starts it as `python -m serve.server`
-    with that folder as its working directory (strata_control/runtime.py); it need not be the install_dir
-    `models list` reports (STRATA_INSTALL_DIR, or a terminal install serving a setup folder).  With `marker`, only the
-    server this start launched counts (launched_by): one of the same name from elsewhere is never signalled."""
-    pid = strata_json("runtime", "status", "--profile", profile).get("child_pid")
-    if marker and not launched_by(pid, marker):
-        return None
-    try:
-        return int(pid), os.readlink(f"/proc/{int(pid)}/cwd")
-    except (TypeError, ValueError, OSError):
-        return None
+def stop_exact(name, st, wait="60"):
+    """Stop the server that status answer `st` describes and no other: Strata refuses (instance_changed_after_stop_plan)
+    when the profile's owner or instance is no longer the one checked (--if-owner-id, --if-instance-id).  With no id
+    to pin, nothing is stopped.  True when it stopped."""
+    ids = [a for k, flag in (("owner_id", "--if-owner-id"), ("instance_id", "--if-instance-id")) if st.get(k)
+           for a in (flag, st[k])]
+    if not ids:
+        print(f"{name}: Strata named no owner or instance to stop: left alone", flush=True)
+        return False
+    p = strata("runtime", "stop", "--profile", name, "--wait", wait, *ids, check=False)
+    if p.returncode != 0:
+        print(f"{name}: not stopped, it is not the server that was checked any more: "
+              f"{(p.stderr or p.stdout).strip()}", flush=True)
+    return p.returncode == 0
+
+
+def launched(name, p, marker, limit=LAUNCH_LIMIT):
+    """Follow the start `p` (`strata runtime start` with `marker` in its environment) until the server it launched
+    exists.  Returns (status, (pid, folder) of that server or None).  The status names our owner host (its owner_id) as
+    soon as one carries the marker: the host Strata starts for this launch, which outlives `p` when p's wait runs out.
+    It keeps following as long as that host runs, or `p` while no host exists yet; never by a timer alone: after
+    `limit` seconds it ends the launch (p, and that exact owner) and returns no server."""
+    owner, deadline = None, time.monotonic() + limit
+    while True:
+        st = strata_json("runtime", "status", "--profile", name)
+        if owner is None and launched_by(st.get("host_pid"), marker):
+            owner = st.get("owner_id")
+        if owner and st.get("owner_id") == owner and launched_by(st.get("child_pid"), marker):
+            try:
+                return st, (int(st["child_pid"]), os.readlink(f"/proc/{int(st['child_pid'])}/cwd"))
+            except (ValueError, OSError):
+                pass
+        if owner and live(st) is not None and st.get("owner_id") != owner:
+            return {"owner_id": owner}, None                 # our host has ended: nothing of this launch serves
+        if owner is None and p.poll() is not None:
+            st = strata_json("runtime", "status", "--profile", name)
+            if not launched_by(st.get("host_pid"), marker):
+                return {}, None                              # it ended before a host of its own existed
+            continue
+        if time.monotonic() > deadline:
+            p.kill()
+            p.wait()
+            for _ in range(100 if owner is None else 0):     # a host p spawned just before may still write its state
+                st = strata_json("runtime", "status", "--profile", name)
+                if launched_by(st.get("host_pid"), marker):
+                    owner = st.get("owner_id")
+                    break
+                time.sleep(0.1)
+            return {"owner_id": owner}, None
+        time.sleep(0.05)
 
 
 def refusals(cfg, python, root):
@@ -593,16 +631,10 @@ def start(mid):
     # The same checks again on the process that actually serves, in case it is not what launch_python() saw.  The
     # moment it exists it is frozen (SIGSTOP on its process group: the server, its engine and picture reader), so it
     # takes no request while they run; it continues only when they pass, else it is killed.  One already listening on
-    # its port is refused too.
-    proc, deadline = None, time.monotonic() + 120
-    while proc is None and p.poll() is None and time.monotonic() < deadline:
-        proc = serving_process(name, marker)
-        if proc is None:
-            time.sleep(0.05)
-    if proc is None and p.poll() in (None, 0):
-        proc = serving_process(name, marker)
-    if proc is None and p.poll() not in (None, 0):
-        sys.exit(p.returncode)                  # it did not start: nothing serves
+    # its port is refused too.  launched() follows this launch for as long as Strata runs it.
+    st, proc = launched(name, p, marker)
+    if proc is None and not st.get("owner_id"):
+        sys.exit(p.wait() or 1)                 # no host of this launch exists: nothing of it serves
     if proc:
         signal_server(proc[0], signal.SIGSTOP)
         try:
@@ -617,23 +649,31 @@ def start(mid):
         print(f"stopping {mid} ...", flush=True)
         if proc:
             signal_server(proc[0], signal.SIGKILL)   # frozen, it could not drain for `runtime stop`
-        if proc:                                # the server this start launched (launched_by)
-            strata("runtime", "stop", "--profile", name, "--wait", "60", check=False)   # the host's record of it
-        else:
-            print(f"{name}: its server was not found, so nothing is stopped: check `strata runtime status --profile {name}`",
-                  flush=True)
+        stop_exact(name, {"owner_id": st["owner_id"]})   # this launch's owner only (no instance id yet while starting)
         p.wait()
-        now = strata_json("runtime", "status", "--profile", name).get("state", "unknown")
-        sys.exit(f"{mid} {'stopped' if now == 'stopped' else 'NOT stopped (' + now + ')'}, because\n- "
+        now = strata_json("runtime", "status", "--profile", name)
+        gone = now.get("state") == "stopped" or (live(now) is not None and now.get("owner_id") != st["owner_id"])
+        sys.exit(f"{mid} {'stopped' if gone else 'NOT stopped (' + now.get('state', 'unknown') + ')'}, because\n- "
                  + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
     signal_server(proc[0], signal.SIGCONT)
-    rc = p.wait()
-    st = strata_json("runtime", "status", "--profile", name)
-    inst = st.get("instance_id")
-    if rc == 0 and inst and st.get("child_pid") == proc[0] and launched_by(proc[0], marker):   # the one it launched
+    rc = p.wait()                               # 8 when its wait ran out: the host goes on, and so does this
+    deadline = time.monotonic() + LAUNCH_LIMIT
+    while True:
+        now = strata_json("runtime", "status", "--profile", name)
+        if (now.get("owner_id") != st["owner_id"] and live(now) is not None) or now.get("state") in ("ready", "failed"):
+            break
+        if time.monotonic() > deadline:
+            stop_exact(name, {"owner_id": st["owner_id"]})
+            sys.exit(f"{mid} did not become ready in {LAUNCH_LIMIT // 60} min: stopped")
+        time.sleep(0.5)
+    inst = now.get("instance_id")
+    if now.get("state") == "ready" and inst and now.get("owner_id") == st["owner_id"] and now.get("child_pid") == proc[0]:
         private_dir(STARTED.parent)
-        write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")
-    sys.exit(rc)
+        write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")   # the one it launched
+        if rc != 0:
+            print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
+        sys.exit(0)
+    sys.exit(rc or 1)
 
 
 def measured(root_pid):
@@ -887,7 +927,9 @@ def clean():
             continue
         if live(st):
             print(f"stopping {name} ...", flush=True)
-            strata("runtime", "stop", "--profile", name, "--wait", "60")
+            if not stop_exact(name, st):        # another server took its place: it, its logs and this profile stay
+                left += 1
+                continue
         for f in (RUNTIME / f"{name}.server.log", RUNTIME / f"{name}.host.log"):
             f.unlink(missing_ok=True)
         prof = PROFILES / f"{name}.json"        # `strata profile` has no delete: the file, if it is the one Strata listed

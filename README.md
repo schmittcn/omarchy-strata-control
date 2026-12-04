@@ -182,7 +182,10 @@ looks at the profiles Strata really uses, also when `STRATA_PROFILE_DIR` moves t
 plugin's only when the plugin started it (Start, from the bar or `strata-profiles start`). One the plugin did not start
 is never shown, stopped or signalled, and Start refuses to run over it: also one started with
 `strata runtime start --profile omarchy-<id>` from a terminal, and one from an identical profile in another
-`STRATA_PROFILE_DIR` (Strata gives both the same revision, so nothing else tells them apart). When Strata does
+`STRATA_PROFILE_DIR` (Strata gives both the same revision, so nothing else tells them apart). Every stop names the
+owner and instance the plugin checked (`strata runtime stop --if-owner-id --if-instance-id`), so a server that took
+that one's place is left running. Start follows its launch for as long as Strata runs it, also when Strata's own
+start command stops waiting: the server is checked before it serves, or that launch is stopped. When Strata does
 not report whether a server runs, the plugin does not guess "stopped": Start, Stop and `clean` leave that profile alone.
 
 ## A source checkout or fork
