@@ -49,6 +49,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "strata"
@@ -60,7 +61,8 @@ CONFIGS = CONF / "configs"
 PROFILES = Path(os.environ.get("STRATA_PROFILE_DIR") or CONF / "profiles").expanduser()
 RUNTIME = Path(os.environ.get("STRATA_RUNTIME_DIR")
                or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata" / "runtime").expanduser()
-# the instances this tool started, {profile: instance id}: a server keeps running on its old profile revision after Apply
+# the instances this tool started, {profile: instance id}: the only servers it reports, stops or signals
+LAUNCH_ENV = "STRATA_CONTROL_LAUNCH"
 STARTED = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata-control" / "started.json"
 os.environ["PATH"] = f"{Path.home()}/.local/bin:{os.environ.get('PATH', '')}"
 
@@ -103,8 +105,11 @@ def profile_name(mid):
 
 
 def config_path(mid, text):
-    """This tool's copy of `mid`'s run config with content `text`: configs/<id>-<hash>.json.  A copy is written once and
-    never changed or deleted, since a profile this tool cannot see (another STRATA_PROFILE_DIR) may point at it."""
+    """This tool's copy of `mid`'s run config generated as `text`: configs/<id>-<hash of text>.json.  This tool writes a
+    copy once and never changes or deletes it, since a profile it cannot see (another STRATA_PROFILE_DIR) may point at
+    it.  The name records what it was generated from: Strata itself rewrites a profile's run config before a start when
+    a path in it names a version folder an update removed (strata_control/runtime.py _repair_config_paths), so a copy
+    may no longer read as written.  The same settings again use that copy as it is; new settings make a new one."""
     return CONFIGS / f"{mid}-{hashlib.sha256(text.encode()).hexdigest()[:12]}.json"
 
 
@@ -138,12 +143,22 @@ def started():
         return {}
 
 
-def mine(name, st, prof):
-    """Whether the live instance in runtime status `st` is this tool's: the runtime folder is shared, so one of the
-    same name can come from a profile elsewhere (STRATA_PROFILE_DIR).  Ours when it runs the current revision of our
-    profile `prof`, or when this tool started it (it keeps its old revision after Apply)."""
-    return bool(st.get("instance_id")) and (st.get("profile_revision") == (prof or {}).get("revision")
-                                            or started().get(name) == st["instance_id"])
+def mine(name, st):
+    """Whether the live instance in runtime status `st` is this tool's: only one this tool started (its instance id is
+    in STARTED).  The runtime folder is shared, so one of the same name can come from a profile elsewhere
+    (STRATA_PROFILE_DIR), and Strata's revision is a hash of the profile's content alone, the same for an identical
+    profile in another folder: neither name nor revision tells them apart.  One started outside this tool (e.g.
+    `strata runtime start --profile omarchy-<id>`) is not shown or stopped here."""
+    return bool(st.get("instance_id")) and started().get(name) == st["instance_id"]
+
+
+def launched_by(pid, marker):
+    """Whether process `pid` carries this start's marker in its environment: `strata runtime start` passes its
+    environment to the runtime host and the server it starts, so only the server this start launched has it."""
+    try:
+        return f"{LAUNCH_ENV}={marker}".encode() in Path(f"/proc/{int(pid)}/environ").read_bytes().split(b"\0")
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def live(st):
@@ -314,9 +329,6 @@ def apply(ids=None):
         changed = not out.exists()
         if changed:
             write_private(out, new)             # a new file: an existing copy is never rewritten
-        elif out.read_text() != new:
-            print(f"{mid}: {out} was changed by hand, not this tool's copy any more: left alone, {mid} not applied")
-            continue
 
         name = profile_name(mid)
         cur = (strata_json("profile", "show", name).get("profile") or profs[name]) if name in profs else None
@@ -349,7 +361,7 @@ def status(mid, profs, poll=False):
     if poll and not (RUNTIME / f"{name}.json").exists():
         return {}
     st = strata_json("runtime", "status", "--profile", name)
-    return st if mine(name, st, prof) else {}
+    return st if mine(name, st) else {}
 
 
 def stop():
@@ -363,11 +375,11 @@ def stop():
         st = strata_json("runtime", "status", "--profile", name)
         if live(st) is None:
             print(f"{name}: Strata gave no runtime status: left alone", flush=True)
-        elif live(st) and mine(name, st, prof):
+        elif live(st) and mine(name, st):
             print(f"stopping {name.removeprefix(PREFIX)} ...", flush=True)
             strata("runtime", "stop", "--profile", name, "--wait", "60")
         elif live(st):
-            print(f"{name}: a server of this name runs from another profile: left alone", flush=True)
+            print(f"{name}: a server of this name runs that this tool did not start: left alone", flush=True)
 
 
 def idle_seconds(snap, now):
@@ -481,15 +493,14 @@ def pillow_safe(version):
     return bool(m) and int(m.group(1)) >= 13
 
 
-def serving_process(profile, revision=None):
+def serving_process(profile, marker=None):
     """(pid, folder) of the profile's server process, or None.  Strata's runtime starts it as `python -m serve.server`
     with that folder as its working directory (strata_control/runtime.py); it need not be the install_dir
-    `models list` reports (STRATA_INSTALL_DIR, or a terminal install serving a setup folder).  With `revision`, only
-    an instance started from that profile revision counts: one of the same name from elsewhere is never signalled."""
-    st = strata_json("runtime", "status", "--profile", profile)
-    if revision and st.get("profile_revision") != revision:
+    `models list` reports (STRATA_INSTALL_DIR, or a terminal install serving a setup folder).  With `marker`, only the
+    server this start launched counts (launched_by): one of the same name from elsewhere is never signalled."""
+    pid = strata_json("runtime", "status", "--profile", profile).get("child_pid")
+    if marker and not launched_by(pid, marker):
         return None
-    pid = st.get("child_pid")
     try:
         return int(pid), os.readlink(f"/proc/{int(pid)}/cwd")
     except (TypeError, ValueError, OSError):
@@ -573,24 +584,23 @@ def start(mid):
     if now is None:
         sys.exit(f"{mid} not started: Strata gave no runtime status for {name}")
     if now:
-        sys.exit(f"{mid} not started: a server named {name} runs from a profile that is not this tool's "
-                 "(another STRATA_PROFILE_DIR?); it is left alone")
-    revision = ((profiles() or {}).get(name) or {}).get("revision")
-    if not revision:
-        sys.exit(f"{mid} not started: Strata did not list the profile {name}")
+        sys.exit(f"{mid} not started: a server named {name} runs that this tool did not start (from the command line, "
+                 "or from a profile in another STRATA_PROFILE_DIR); it is left alone")
+    marker = uuid.uuid4().hex
     print(f"starting {mid}, loading can take a few minutes ...", flush=True)
-    p = subprocess.Popen([*STRATA, "runtime", "start", "--profile", name, "--wait", "600"])
+    p = subprocess.Popen([*STRATA, "runtime", "start", "--profile", name, "--wait", "600"],
+                         env={**os.environ, LAUNCH_ENV: marker})
     # The same checks again on the process that actually serves, in case it is not what launch_python() saw.  The
     # moment it exists it is frozen (SIGSTOP on its process group: the server, its engine and picture reader), so it
     # takes no request while they run; it continues only when they pass, else it is killed.  One already listening on
     # its port is refused too.
     proc, deadline = None, time.monotonic() + 120
     while proc is None and p.poll() is None and time.monotonic() < deadline:
-        proc = serving_process(name, revision)
+        proc = serving_process(name, marker)
         if proc is None:
             time.sleep(0.05)
     if proc is None and p.poll() in (None, 0):
-        proc = serving_process(name, revision)
+        proc = serving_process(name, marker)
     if proc is None and p.poll() not in (None, 0):
         sys.exit(p.returncode)                  # it did not start: nothing serves
     if proc:
@@ -607,19 +617,20 @@ def start(mid):
         print(f"stopping {mid} ...", flush=True)
         if proc:
             signal_server(proc[0], signal.SIGKILL)   # frozen, it could not drain for `runtime stop`
-        st = strata_json("runtime", "status", "--profile", name)
-        if proc or st.get("profile_revision") == revision:   # ours (started from the revision just applied)
+        if proc:                                # the server this start launched (launched_by)
             strata("runtime", "stop", "--profile", name, "--wait", "60", check=False)   # the host's record of it
-        elif live(st) is not False:
-            print(f"{name}: what runs under this name was not started from this tool's profile: left alone", flush=True)
+        else:
+            print(f"{name}: its server was not found, so nothing is stopped: check `strata runtime status --profile {name}`",
+                  flush=True)
         p.wait()
         now = strata_json("runtime", "status", "--profile", name).get("state", "unknown")
         sys.exit(f"{mid} {'stopped' if now == 'stopped' else 'NOT stopped (' + now + ')'}, because\n- "
                  + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
     signal_server(proc[0], signal.SIGCONT)
     rc = p.wait()
-    inst = strata_json("runtime", "status", "--profile", name).get("instance_id")
-    if rc == 0 and inst:                        # nothing of this name ran before it: this instance is ours
+    st = strata_json("runtime", "status", "--profile", name)
+    inst = st.get("instance_id")
+    if rc == 0 and inst and st.get("child_pid") == proc[0] and launched_by(proc[0], marker):   # the one it launched
         private_dir(STARTED.parent)
         write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")
     sys.exit(rc)
@@ -869,8 +880,9 @@ def clean():
             print(f"{name}: Strata gave no runtime status: it and its logs are left alone")
             left += 1
             continue
-        if live(st) and not mine(name, st, prof):
-            print(f"{name}: a server of this name runs from another profile: it, its logs and this profile are left alone")
+        if live(st) and not mine(name, st):
+            print(f"{name}: a server of this name runs that this tool did not start: it, its logs and this profile are "
+                  "left alone")
             left += 1
             continue
         if live(st):
