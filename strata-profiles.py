@@ -484,6 +484,45 @@ def launch_python():
         p.wait()
 
 
+def bridge(will, action, name, params, **popen):
+    """A request to Strata's management bridge (`python -m strata_control.management`: one JSON request on stdin, one
+    answer on stdout; Strata's docs/MANAGEMENT_PROTOCOL.md), run on the interpreter, environment and folder `strata`
+    serves with (`will`, from launch_python()).  With `popen`, the started process (its answer is read when it ends);
+    else the answer, {} when there is none."""
+    request = json.dumps({"schema_version": 1, "action": action, "profile": name, "params": params})
+    if popen:
+        p = subprocess.Popen([will[0], "-m", "strata_control.management"], cwd=will[2], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True, **{"env": will[1], **popen})
+        p.stdin.write(request)
+        p.stdin.close()
+        return p
+    r = subprocess.run([will[0], "-m", "strata_control.management"], cwd=will[2], env=will[1], input=request,
+                       capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {}
+
+
+def start_plan(name, will):
+    """(profile revision, source digest, run config) of what Strata would start for `name`, from its own start plan
+    (runtime.start.plan): the start is pinned to both (runtime.start: if_profile_revision, if_source_sha256), so Strata
+    starts exactly the profile and the bytes that were checked, also when it starts again on another engine (#5400).
+    Raises ValueError with the reason when there is no such plan."""
+    plan = bridge(will, "runtime.start.plan", name, {"shutdown_timeout_s": 30}).get("plan") or {}
+    launch = plan.get("launch") or {}
+    rev, digest, src = launch.get("profile_revision"), plan.get("source_sha256"), launch.get("source_config")
+    if not (isinstance(rev, str) and isinstance(digest, str) and isinstance(src, str)):
+        raise ValueError("Strata gave no start plan with the profile revision and the run config's digest "
+                         "(strata_control.management runtime.start.plan).")
+    if not ours(name, src):
+        raise ValueError(f"Strata would start {src}, not this tool's copy.")
+    body = Path(src).read_bytes()
+    if hashlib.sha256(body).hexdigest() != digest:
+        raise ValueError("its run config changed while it was checked; start it again.")
+    return rev, digest, json.loads(body)
+
+
 def pillow_safe(version):
     """Pillow before 13.0.0 has known image-decoding vulnerabilities (GHSA-78g4-xqwv-q3g8, ...); without Pillow,
     Strata decodes no formats beyond what its picture reader reads itself."""
@@ -595,22 +634,37 @@ def listening(pid):
     return False
 
 
+def failed(p):
+    """Wait for the start `p` (a bridge process) and say why it did not start; its exit code (1 when it has none)."""
+    rc = p.wait()
+    try:
+        answer = json.loads(p.stdout.read() or "{}")
+    except (ValueError, OSError):
+        answer = {}
+    if answer.get("error"):
+        print(f"not started: {answer['error']}", flush=True)
+    return rc or 1
+
+
 def start(mid):
     if mid not in {m["id"] for m in models()}:
         sys.exit(f"unknown model {mid}; known: {' '.join(m['id'] for m in models())}")
     if mid not in apply([mid]):
         sys.exit(f"{mid} not started: its profile {profile_name(mid)} is not this tool's (see above)")
     name = profile_name(mid)
-    src = patched(mid, profiles())
-    if src is None:
+    if patched(mid, profiles()) is None:
         sys.exit(f"{mid} not started: Strata did not list this tool's profile {name}")
-    cfg = json.loads(src.read_text())
-    # Checked before anything starts, on the Python and the Strata folder the server will run on: a server that would
-    # fail never exists, and the running model is left alone.
+    # Checked before anything starts, on the Python and the Strata folder the server will run on, and on the exact
+    # profile and run config bytes Strata plans to start (start_plan): a server that would fail never exists, and the
+    # running model is left alone.
     try:
         will = launch_python()
-        why = refusals(cfg, will[:2], will[2]) if will else [
-            f"could not tell which Python and Strata folder would serve it (from: {' '.join(STRATA)} runtime status)."]
+        if will:
+            rev, digest, cfg = start_plan(name, will)
+            why = refusals(cfg, will[:2], will[2])
+        else:
+            why = [f"could not tell which Python and Strata folder would serve it (from: {' '.join(STRATA)} "
+                   "runtime status)."]
     except Exception as e:                      # a check that cannot run is a refusal
         why = [f"the safety checks failed: {e}"]
     if why:
@@ -624,8 +678,12 @@ def start(mid):
                  "or from a profile in another STRATA_PROFILE_DIR); it is left alone")
     marker = uuid.uuid4().hex
     print(f"starting {mid}, loading can take a few minutes ...", flush=True)
-    p = subprocess.Popen([*STRATA, "runtime", "start", "--profile", name, "--wait", "600"],
-                         env={**os.environ, LAUNCH_ENV: marker})
+    # Started through Strata's management bridge, not `strata runtime start`: only the bridge takes the checked
+    # revision and digest, and Strata refuses the start (profile_changed_after_start_plan,
+    # source_changed_after_start_plan) when either changed, before journaling and again in the owner host before the
+    # engine launches; the server proves it loaded those bytes (launch attestation).
+    p = bridge(will, "runtime.start", name, {"wait_s": 600, "shutdown_timeout_s": 30, "if_profile_revision": rev,
+                                             "if_source_sha256": digest}, env={**will[1], LAUNCH_ENV: marker})
     # The same checks again on the process that actually serves, in case it is not what launch_python() saw.  The
     # moment it exists it is frozen (SIGSTOP on its process group: the server, its engine and picture reader), so it
     # takes no request while they run; it continues only when they pass, else it is killed.  One already listening on
@@ -634,7 +692,7 @@ def start(mid):
     while True:
         st, proc = launched(name, p, marker, done)
         if proc is None and not st.get("owner_id"):
-            sys.exit(p.wait() or 1)             # no (other) server of this launch exists: nothing unchecked serves
+            sys.exit(failed(p))                 # no (other) server of this launch exists: nothing unchecked serves
         if proc:
             signal_server(proc[0], signal.SIGSTOP)
             try:
@@ -675,8 +733,8 @@ def start(mid):
         if now.get("state") == "ready" and inst and now.get("owner_id") == st["owner_id"] and now.get("child_pid") == proc[0]:
             private_dir(STARTED.parent)
             write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")   # the one it launched
-            if p.wait() != 0:
-                print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
+            p.wait()
+            print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
             sys.exit(0)
         # that owner failed or ended: the same start may run the profile again under a new owner; launched() follows it
 

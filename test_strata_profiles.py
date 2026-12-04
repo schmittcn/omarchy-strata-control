@@ -1,4 +1,5 @@
 # python3 test_strata_profiles.py: the patch rules on a fresh setup-style config
+import hashlib
 import importlib.util
 import re
 import subprocess
@@ -197,6 +198,40 @@ with tempfile.TemporaryDirectory() as d:
     assert sp.launch_python() is None                                   # never runs strata.py
     sp.STRATA = real_cli
 
+# start_plan: the start is pinned to what Strata's own plan names (revision, digest) and the checks read exactly those
+# bytes; no plan, a config that is not this tool's copy, or bytes changed since the plan is a refusal (review of 7c32d67)
+with tempfile.TemporaryDirectory() as d:
+    real = (sp.CONFIGS, sp.bridge)
+    sp.CONFIGS = Path(d)
+    body = json.dumps({"vision": {"mmproj": "x"}}).encode()
+    copy = Path(d) / f"m-{hashlib.sha256(body).hexdigest()[:12]}.json"
+    copy.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    def plan(src, dg, rev="r" * 16):
+        sp.bridge = lambda will, action, name, params: (
+            {"ok": True, "plan": {"launch": {"profile_revision": rev, "source_config": str(src)}, "source_sha256": dg}}
+            if action == "runtime.start.plan" and name == "omarchy-m" else {})
+    try:
+        plan(copy, digest)
+        assert sp.start_plan("omarchy-m", ("py", {}, "/s")) == ("r" * 16, digest, {"vision": {"mmproj": "x"}})
+        for src, dg, rev, why in ((copy, None, "r" * 16, "no start plan"), (copy, digest, None, "no start plan"),
+                                  (Path(d) / "other.json", digest, "r" * 16, "not this tool's copy"),
+                                  (copy, "0" * 64, "r" * 16, "changed while it was checked")):
+            plan(src, dg, rev)
+            try:
+                sp.start_plan("omarchy-m", ("py", {}, "/s"))
+                raise AssertionError(f"planned: {why}")
+            except ValueError as e:
+                assert why in str(e), e
+        sp.bridge = lambda *a: {}                                              # no answer
+        try:
+            sp.start_plan("omarchy-m", ("py", {}, "/s"))
+            raise AssertionError("planned without an answer")
+        except ValueError:
+            pass
+    finally:
+        sp.CONFIGS, sp.bridge = real
+
 # start: a model that would be refused is never started, and what runs is not stopped
 with tempfile.TemporaryDirectory() as d:
     saved = {k: getattr(sp, k) for k in ("CONFIGS", "models", "apply", "launch_python", "pillow_version", "stop", "profiles")}
@@ -210,6 +245,7 @@ with tempfile.TemporaryDirectory() as d:
     sp.apply = lambda ids: ids
     sp.launch_python = lambda: ("/py", {}, d)
     sp.pillow_version = lambda exe, env, root: "12.3.0"
+    sp.start_plan = lambda name, will: ("0" * 16, "0" * 64, json.loads((Path(d) / "m.json").read_text()))
     sp.stop = lambda: calls.append("stop")
     real_popen, subprocess.Popen = subprocess.Popen, lambda *a, **k: calls.append("popen")
     try:
@@ -404,6 +440,7 @@ with tempfile.TemporaryDirectory() as d:
             real_apply, sp.apply = sp.apply, lambda ids=None: set(ids)
             real_checks = sp.launch_python, sp.refusals
             sp.launch_python, sp.refusals = lambda: ("py", {}, "/s"), lambda *a: []         # the safety checks pass
+            real_plan, sp.start_plan = sp.start_plan, lambda name, will: ("0" * 16, "0" * 64, {})
             Path(C("b")).write_text("{}")
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -414,6 +451,7 @@ with tempfile.TemporaryDirectory() as d:
             finally:
                 sp.apply = real_apply
                 sp.launch_python, sp.refusals = real_checks
+                sp.start_plan = real_plan
             assert f.stopped == []
 
         # no answer from Strata: nothing is ours, nothing stopped, nothing removed
@@ -518,6 +556,7 @@ with tempfile.TemporaryDirectory() as d:
             assert sp.STARTED.exists()
             real_apply, real_checks = sp.apply, (sp.launch_python, sp.refusals)
             sp.apply, sp.launch_python, sp.refusals = lambda ids=None: set(ids), lambda: ("py", {}, "/s"), lambda *a: []
+            real_plan, sp.start_plan = sp.start_plan, lambda name, will: ("0" * 16, "0" * 64, {})
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     sp.start("u")
@@ -526,6 +565,7 @@ with tempfile.TemporaryDirectory() as d:
                 assert "no runtime status" in str(e), e
             finally:
                 sp.apply, (sp.launch_python, sp.refusals) = real_apply, real_checks
+                sp.start_plan = real_plan
     finally:
         (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED = real, real_started
 
