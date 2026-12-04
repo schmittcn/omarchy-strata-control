@@ -53,9 +53,12 @@ from pathlib import Path
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "strata"
 PATCHES = CONF / "patches.json"
 CONFIGS = CONF / "configs"
-PROFILES = CONF / "profiles"
-# `strata runtime` keeps a record per live instance here; profiles without one are stopped, so polling skips them
-RUNTIME = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "strata" / "runtime"
+# Strata's own folders, found as Strata finds them (strata_control/profiles.py profile_dir, runtime.py runtime_dir).
+# Which profiles exist and what they point at is always asked of Strata (`strata profile list`), which reads the folder
+# it really uses; these paths only find the files clean() removes, and let polling skip a profile with no live instance.
+PROFILES = Path(os.environ.get("STRATA_PROFILE_DIR") or CONF / "profiles").expanduser()
+RUNTIME = Path(os.environ.get("STRATA_RUNTIME_DIR")
+               or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata" / "runtime").expanduser()
 os.environ["PATH"] = f"{Path.home()}/.local/bin:{os.environ.get('PATH', '')}"
 
 
@@ -96,9 +99,17 @@ def profile_name(mid):
     return (PREFIX + re.sub(r"[^a-z0-9_-]", "-", mid.lower()))[:64]
 
 
-def ours(profile, config):
-    """Whether an existing profile is one this tool made: it points into our configs folder."""
-    return Path(profile.get("source_config", "")).parent == config.parent
+def ours(name, source_config):
+    """Whether profile `name`, pointing at `source_config`, is one this tool made: omarchy-<id> pointing at this tool's
+    copy for that same id, configs/<id>.json.  Any other profile is the person's."""
+    p = Path(source_config or "")
+    return p.parent == CONFIGS and p.suffix == ".json" and profile_name(p.stem) == name
+
+
+def profiles():
+    """{profile name: the run config it points at}, as Strata lists them, or None when it does not answer."""
+    d = strata_json("profile", "list")
+    return {p["id"]: p.get("source_config") for p in d.get("profiles", [])} if d.get("ok") else None
 
 
 def strata(*args, check=True):
@@ -245,6 +256,9 @@ def apply(ids=None):
     patches = load_patches()
     ready = set()
     private_dir(CONFIGS)
+    profs = profiles()
+    if profs is None:
+        sys.exit("strata profile list gave no answer: nothing applied")
     for m in models():
         mid = m["id"]
         if ids and mid not in ids:
@@ -263,9 +277,8 @@ def apply(ids=None):
             out.chmod(0o600)  # copies an older version wrote with the default umask
 
         name = profile_name(mid)
-        prof = PROFILES / f"{name}.json"
-        cur = json.loads(prof.read_text()) if prof.exists() else None
-        if cur is not None and not ours(cur, out):
+        cur = (strata_json("profile", "show", name).get("profile") or {"source_config": profs[name]}) if name in profs else None
+        if cur is not None and not ours(name, cur.get("source_config")):
             print(f"{mid}: profile {name} points at {cur.get('source_config')}, not at this tool's copy: "
                   f"left alone (rename or remove that profile to use {mid} here)")
             continue
@@ -282,31 +295,28 @@ def apply(ids=None):
     return ready
 
 
-def status(mid):
+def status(mid, profs, poll=False):
     """The runtime status of this tool's profile for `mid`; {} when it is stopped or the profile is not ours.
-    Stop, idle stop and the model list all go through here, so a same-named profile of the person's is never
-    reported, measured or stopped."""
+    `profs` is profiles(): Strata's own list, so the profile checked is the one a stop by name reaches.  Idle stop and
+    the model list go through here, so a profile of the person's is never reported, measured or stopped.  With `poll`
+    (the bar asks every few seconds) a profile with no runtime record is taken as stopped without asking Strata."""
     name = profile_name(mid)
-    prof = PROFILES / f"{name}.json"
-    if not prof.exists() or not (RUNTIME / f"{name}.json").exists():
+    if not profs or not ours(name, profs.get(name)):
         return {}
-    try:
-        if not ours(json.loads(prof.read_text()), CONFIGS / f"{mid}.json"):
-            return {}
-    except (OSError, ValueError):
-        return {}                               # unreadable: not shown to be ours
+    if poll and not (RUNTIME / f"{name}.json").exists():
+        return {}
     return strata_json("runtime", "status", "--profile", name)
 
 
-def state(mid):
-    return status(mid).get("state", "stopped")
-
-
 def stop():
-    for m in models():
-        if state(m["id"]) != "stopped":
-            print(f"stopping {m['id']} ...", flush=True)
-            strata("runtime", "stop", "--profile", profile_name(m["id"]), "--wait", "60")
+    """Stop every running profile of this tool's, as Strata lists them."""
+    profs = profiles()
+    if profs is None:
+        sys.exit("strata profile list gave no answer: nothing stopped")
+    for name, src in sorted(profs.items()):
+        if ours(name, src) and strata_json("runtime", "status", "--profile", name).get("state", "stopped") != "stopped":
+            print(f"stopping {Path(src).stem} ...", flush=True)
+            strata("runtime", "stop", "--profile", name, "--wait", "60")
 
 
 def idle_seconds(snap, now):
@@ -322,8 +332,9 @@ def idle_seconds(snap, now):
 
 
 def idle_stop(minutes):
+    profs = profiles()
     for m in models():
-        st = status(m["id"])
+        st = status(m["id"], profs)
         if st.get("state") != "ready":
             continue
         snap = strata_json("status").get("snapshot") or {}
@@ -590,9 +601,10 @@ def info():
         patches = load_patches()
     except SystemExit:
         patches = {}                            # a broken file: no marks, Apply names the mistakes
+    profs = profiles()
     for m in found:
         mid = m["id"]
-        st = status(mid)
+        st = status(mid, profs, poll=True)
         entry = {"id": mid, "name": m.get("name", mid), "context": m.get("context_tokens"),
                  "status": m.get("component_status", ""), "state": st.get("state", "stopped"), "url": st.get("api_url", ""),
                  "log": str(RUNTIME / f"{profile_name(mid)}.server.log"), "yours": yours(patches, mid)}
@@ -669,10 +681,11 @@ def details():
 def model_disk():
     """The drive holding the running model's weights (whole disk, e.g. nvme0n1), or None when nothing runs.
     findmnt/lsblk instead of st_dev, which is an anonymous device on btrfs; without them (util-linux) None."""
+    profs = profiles()
     for m in models():
         mid = m["id"]
         cfg = CONFIGS / f"{mid}.json"
-        if not cfg.exists() or state(mid) == "stopped":
+        if not cfg.exists() or status(mid, profs, poll=True).get("state", "stopped") == "stopped":
             continue
         args = json.loads(cfg.read_text()).get("args", [])
         weights = args[args.index("--native") + 1] if "--native" in args else None
@@ -761,26 +774,40 @@ def update_check():
 
 def clean():
     """Undo what this tool made, for removing the plugin: our profiles (stopped first), the patched configs and the
-    server logs.  A same-named profile pointing elsewhere is the person's and stays, and so does patches.json."""
-    for prof in sorted(PROFILES.glob(f"{PREFIX}*.json")):
-        name = prof.stem
-        try:
-            mine = ours(json.loads(prof.read_text()), CONFIGS / "x.json")
-        except (OSError, ValueError):
-            mine = False                        # unreadable: not shown to be ours, like status()
-        if not mine:
+    server logs.  Profiles are taken from Strata's own list; any that is not ours stays, and so does a patched config
+    one of them points at (removing it would break that profile), and patches.json."""
+    profs = profiles()
+    if profs is None:
+        sys.exit("strata profile list gave no answer: nothing removed")
+    for name, src in sorted(profs.items()):
+        if not name.startswith(PREFIX):
+            continue
+        if not ours(name, src):
             print(f"{name}: not this tool's, left alone")
             continue
-        if (RUNTIME / f"{name}.json").exists():
+        if strata_json("runtime", "status", "--profile", name).get("state", "stopped") != "stopped":
             print(f"stopping {name} ...", flush=True)
             strata("runtime", "stop", "--profile", name, "--wait", "60")
-        for f in (prof, RUNTIME / f"{name}.server.log", RUNTIME / f"{name}.host.log"):
+        for f in (RUNTIME / f"{name}.server.log", RUNTIME / f"{name}.host.log"):
             f.unlink(missing_ok=True)
-        print(f"{name}: removed")
+        prof = PROFILES / f"{name}.json"        # `strata profile` has no delete: the file, if it is the one Strata listed
+        try:
+            listed = json.loads(prof.read_text()).get("source_config") == src
+        except (OSError, ValueError):
+            listed = False
+        if listed:
+            prof.unlink()
+            print(f"{name}: removed")
+        else:
+            print(f"{name}: stopped, but its file is not in {PROFILES}: remove it from Strata's profile folder")
+    used = {os.path.realpath(s) for n, s in profs.items() if s and not ours(n, s)}
     for f in sorted(CONFIGS.glob("*.json")):
-        f.unlink()
-    if CONFIGS.exists():
-        CONFIGS.rmdir()                         # fails if something else was put there: that is not ours to delete
+        if os.path.realpath(f) in used:
+            print(f"{f}: kept, a profile of yours points at it")
+        else:
+            f.unlink()
+    if CONFIGS.exists() and not any(CONFIGS.iterdir()):
+        CONFIGS.rmdir()                         # left when something else is there: that is not ours to delete
         print(f"{CONFIGS}: removed")
     print(f"{PATCHES} is kept: your settings")
 

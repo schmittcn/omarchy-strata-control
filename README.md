@@ -171,8 +171,10 @@ keep VRAM free:
 your settings on top, and points a Strata profile named `omarchy-<id>` at that copy. Models start and stop with
 `strata runtime --profile omarchy-<id>`. Strata's updates never touch the copies; the next start applies again.
 
-A profile named `omarchy-<id>` that points anywhere else is yours: the plugin leaves it alone, says so, does not
-start that model, and never shows it as running or stops it (Start of another model, Stop, idle stop).
+A profile is the plugin's only when it is named `omarchy-<id>` and points at the plugin's copy for that same model,
+`configs/<id>.json`. Any other is yours: the plugin leaves it alone, says so, does not start that model, and never shows
+it as running or stops it (Start of another model, Stop, idle stop). It decides this from `strata profile list`, so it
+looks at the profiles Strata really uses, also when `STRATA_PROFILE_DIR` moves them.
 
 ## A source checkout or fork
 
@@ -296,8 +298,8 @@ omarchy plugin remove io.github.schmittcn.strata-control
 ```
 
 `clean` stops a running model and removes the plugin's `omarchy-*` profiles, the patched configs in
-`~/.config/strata/configs/` and their server logs. It keeps your `patches.json`, and an `omarchy-*` profile that points
-elsewhere (it is yours). Without `clean`, a running model keeps running and those files stay (see [Files](#files)).
+`~/.config/strata/configs/` and their server logs. It keeps your `patches.json`, every profile that is yours (see
+[How it works](#how-it-works)), and a patched config one of your profiles points at. Without `clean`, a running model keeps running and those files stay (see [Files](#files)).
 
 ## Development
 
