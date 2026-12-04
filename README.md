@@ -205,14 +205,15 @@ script, e.g. one that rebases onto upstream, rebuilds and runs `strata-profiles 
 ## CPU power
 
 Linux lets only root read the CPU's energy counter (RAPL), because of the Platypus side channel
-(CVE-2020-8694/8695), so the monitor shows "— W" by default. On a single-user desktop you can make it readable,
-knowing that every program you run can then read the CPU's energy use. As root:
+(CVE-2020-8694/8695), so the monitor shows "— W" by default. You can make it readable for the `wheel` group, which
+the Omarchy user is in, knowing that every program you run can then read the CPU's energy use (other accounts and
+system services cannot). As root:
 
 ```sh
 # until the next boot
-chmod a+r /sys/class/powercap/intel-rapl:0/energy_uj
+chgrp wheel /sys/class/powercap/intel-rapl:0/energy_uj && chmod g+r /sys/class/powercap/intel-rapl:0/energy_uj
 # every boot
-echo 'SUBSYSTEM=="powercap", ACTION=="add", RUN+="/usr/bin/chmod a+r /sys%p/energy_uj"' > /etc/udev/rules.d/90-rapl-read.rules
+echo 'SUBSYSTEM=="powercap", ACTION=="add", RUN+="/usr/bin/chgrp wheel /sys%p/energy_uj", RUN+="/usr/bin/chmod g+r /sys%p/energy_uj"' > /etc/udev/rules.d/90-rapl-read.rules
 ```
 
 ## Privacy
