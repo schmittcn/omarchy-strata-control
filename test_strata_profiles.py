@@ -79,8 +79,10 @@ def marked(m):
     k.stdout.readline()                                                  # running its own program (environ is its own)
     return k
 class P:                                                                 # `strata runtime start`
-    def __init__(self, rc=None): self.rc, self.killed = rc, False
-    def poll(self): return self.rc
+    def __init__(self, rc=None, after=0): self.rc, self.killed, self.after = rc, False, after
+    def poll(self):
+        self.after -= 1
+        return self.rc if self.after < 0 else None                            # running for `after` more polls
     def wait(self): return self.rc
     def kill(self): self.killed, self.rc = True, -9
 host, kid, other = marked("m1"), marked("m1"), marked("m2")
@@ -95,14 +97,35 @@ try:
     starting = {"state": "starting", "owner_id": "o1", "host_pid": host.pid, "child_pid": None}
     serving = {**starting, "child_pid": kid.pid}
     # a slow start: p's own wait ran out (rc 8) while our host goes on; the server is still found and checked
-    seq({"state": "stopped"}, starting, starting, starting, serving)
+    seq(starting, starting, starting, serving)
     st, proc = sp.launched("p", P(8), "m1")
     assert proc == (kid.pid, os.getcwd()) and st["owner_id"] == "o1", (st, proc)
     # a server of the same name from another launch (no marker, or another one) is never taken
     seq(starting, {**starting, "child_pid": other.pid}, {"state": "stopped"})
-    assert sp.launched("p", P(), "m1") == ({"owner_id": "o1"}, None)            # our host ended: nothing serves
+    assert sp.launched("p", P(0), "m1") == ({}, None)                           # p and its host ended: nothing serves
+    # one start, two owners (Strata's fallback to the previous engine, #5400): the first was checked (done), it failed,
+    # the same start runs the profile again under a new owner: that one's server is returned to be checked too
+    kid2 = marked("m1")
+    try:
+        failed = {**serving, "state": "failed"}
+        second = {"state": "starting", "owner_id": "o2", "host_pid": host.pid, "child_pid": kid2.pid}
+        seq(failed, failed, {"state": "stopped"}, {**second, "child_pid": None}, second)
+        st, proc = sp.launched("p", P(), "m1", done={"o1"})
+        assert st["owner_id"] == "o2" and proc == (kid2.pid, os.getcwd()), (st, proc)
+        # p still runs while the checked owner is gone: keep waiting, not "nothing serves"
+        seq({"state": "stopped"}, {"state": "stopped"}, second)
+        assert sp.launched("p", P(), "m1", done={"o1"})[1] == (kid2.pid, os.getcwd())
+        # p ended while the checked owner still answers: nothing new of this launch
+        seq(failed)
+        assert sp.launched("p", P(6), "m1", done={"o1"}) == ({}, None)
+    finally:
+        kid2.kill()
+        kid2.wait()
     seq({**starting, "host_pid": other.pid, "owner_id": "o2"}, {"state": "stopped"})
     assert sp.launched("p", P(1), "m1") == ({}, None)                           # p ended before a host of its own
+    # p ends right after its host's state is written: a status read before that must not count as "no host"
+    seq({"state": "stopped"}, starting, serving)
+    assert sp.launched("p", P(8, after=1), "m1")[1] == (kid.pid, os.getcwd())
     # no answer from Strata is not "our host ended": keep following
     seq(starting, {}, {}, serving)
     assert sp.launched("p", P(), "m1")[1] == (kid.pid, os.getcwd())

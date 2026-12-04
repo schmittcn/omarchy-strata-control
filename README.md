@@ -185,7 +185,9 @@ is never shown, stopped or signalled, and Start refuses to run over it: also one
 `STRATA_PROFILE_DIR` (Strata gives both the same revision, so nothing else tells them apart). Every stop names the
 owner and instance the plugin checked (`strata runtime stop --if-owner-id --if-instance-id`), so a server that took
 that one's place is left running. Start follows its launch for as long as Strata runs it, also when Strata's own
-start command stops waiting: the server is checked before it serves, or that launch is stopped. When Strata does
+start command stops waiting, and through every owner the start creates (after a failed start on an engine an update
+brought, Strata starts the model again on the previous one, in the same command): each server is checked before it
+serves, or that launch is stopped. When Strata does
 not report whether a server runs, the plugin does not guess "stopped": Start, Stop and `clean` leave that profile alone.
 
 ## A source checkout or fork

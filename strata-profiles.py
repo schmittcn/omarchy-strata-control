@@ -509,39 +509,37 @@ def stop_exact(name, st, wait="60"):
     return p.returncode == 0
 
 
-def launched(name, p, marker, limit=LAUNCH_LIMIT):
-    """Follow the start `p` (`strata runtime start` with `marker` in its environment) until the server it launched
-    exists.  Returns (status, (pid, folder) of that server or None).  The status names our owner host (its owner_id) as
-    soon as one carries the marker: the host Strata starts for this launch, which outlives `p` when p's wait runs out.
-    It keeps following as long as that host runs, or `p` while no host exists yet; never by a timer alone: after
-    `limit` seconds it ends the launch (p, and that exact owner) and returns no server."""
-    owner, deadline = None, time.monotonic() + limit
+def launched(name, p, marker, done=frozenset(), limit=LAUNCH_LIMIT):
+    """Follow the start `p` (`strata runtime start` with `marker` in its environment) until a server of this launch
+    exists whose owner host is not in `done` (the owners already checked).  One start can create more than one owner:
+    when a start on an engine an update brought fails, Strata stops that host and starts the profile again on the
+    previous engine, in the same command (strata_control/runtime.py start, #5400).  Every host it creates inherits
+    the marker, and so does its server.  Returns (status, (pid, folder) of that server); or ({"owner_id": an owner of
+    this launch to stop}, None) when `limit` seconds passed (then `p` is killed, so it starts nothing more); or ({}, None)
+    when `p` has ended and no host of this launch is left to wait for.  Never by a timer alone: it follows as long as
+    `p` runs or a host of this launch not in `done` runs."""
+    deadline = time.monotonic() + limit
+    def new_host(st):
+        return launched_by(st.get("host_pid"), marker) and bool(st.get("owner_id")) and st["owner_id"] not in done
     while True:
+        ended = p.poll() is not None            # before the status: p ends only after its host's state is written
         st = strata_json("runtime", "status", "--profile", name)
-        if owner is None and launched_by(st.get("host_pid"), marker):
-            owner = st.get("owner_id")
-        if owner and st.get("owner_id") == owner and launched_by(st.get("child_pid"), marker):
+        if new_host(st) and launched_by(st.get("child_pid"), marker):
             try:
                 return st, (int(st["child_pid"]), os.readlink(f"/proc/{int(st['child_pid'])}/cwd"))
             except (ValueError, OSError):
                 pass
-        if owner and live(st) is not None and st.get("owner_id") != owner:
-            return {"owner_id": owner}, None                 # our host has ended: nothing of this launch serves
-        if owner is None and p.poll() is not None:
-            st = strata_json("runtime", "status", "--profile", name)
-            if not launched_by(st.get("host_pid"), marker):
-                return {}, None                              # it ended before a host of its own existed
-            continue
+        if ended and live(st) is not None and not new_host(st):
+            return {}, None                                  # the start ended and none of its hosts is starting
         if time.monotonic() > deadline:
             p.kill()
             p.wait()
-            for _ in range(100 if owner is None else 0):     # a host p spawned just before may still write its state
+            for _ in range(100):                             # a host p spawned just before may still write its state
                 st = strata_json("runtime", "status", "--profile", name)
-                if launched_by(st.get("host_pid"), marker):
-                    owner = st.get("owner_id")
-                    break
+                if new_host(st):
+                    return {"owner_id": st["owner_id"]}, None
                 time.sleep(0.1)
-            return {"owner_id": owner}, None
+            return {}, None
         time.sleep(0.05)
 
 
@@ -632,48 +630,55 @@ def start(mid):
     # moment it exists it is frozen (SIGSTOP on its process group: the server, its engine and picture reader), so it
     # takes no request while they run; it continues only when they pass, else it is killed.  One already listening on
     # its port is refused too.  launched() follows this launch for as long as Strata runs it.
-    st, proc = launched(name, p, marker)
-    if proc is None and not st.get("owner_id"):
-        sys.exit(p.wait() or 1)                 # no host of this launch exists: nothing of it serves
-    if proc:
-        signal_server(proc[0], signal.SIGSTOP)
-        try:
-            why = refusals(cfg, proc_python(proc[0]), proc[1])
-            if listening(proc[0]):
-                why.append("the server opened its port before it could be checked.")
-        except Exception as e:                  # a check that cannot run is a refusal
-            why = [f"the safety checks failed: {e}"]
-    else:
-        why = ["the server process to check could not be found."]
-    if why:
-        print(f"stopping {mid} ...", flush=True)
-        if proc:
-            signal_server(proc[0], signal.SIGKILL)   # frozen, it could not drain for `runtime stop`
-        stop_exact(name, {"owner_id": st["owner_id"]})   # this launch's owner only (no instance id yet while starting)
-        p.wait()
-        now = strata_json("runtime", "status", "--profile", name)
-        gone = now.get("state") == "stopped" or (live(now) is not None and now.get("owner_id") != st["owner_id"])
-        sys.exit(f"{mid} {'stopped' if gone else 'NOT stopped (' + now.get('state', 'unknown') + ')'}, because\n- "
-                 + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
-    signal_server(proc[0], signal.SIGCONT)
-    rc = p.wait()                               # 8 when its wait ran out: the host goes on, and so does this
-    deadline = time.monotonic() + LAUNCH_LIMIT
+    done = set()                                # owners of this launch whose server was checked
     while True:
-        now = strata_json("runtime", "status", "--profile", name)
-        if (now.get("owner_id") != st["owner_id"] and live(now) is not None) or now.get("state") in ("ready", "failed"):
-            break
-        if time.monotonic() > deadline:
-            stop_exact(name, {"owner_id": st["owner_id"]})
-            sys.exit(f"{mid} did not become ready in {LAUNCH_LIMIT // 60} min: stopped")
-        time.sleep(0.5)
-    inst = now.get("instance_id")
-    if now.get("state") == "ready" and inst and now.get("owner_id") == st["owner_id"] and now.get("child_pid") == proc[0]:
-        private_dir(STARTED.parent)
-        write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")   # the one it launched
-        if rc != 0:
-            print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
-        sys.exit(0)
-    sys.exit(rc or 1)
+        st, proc = launched(name, p, marker, done)
+        if proc is None and not st.get("owner_id"):
+            sys.exit(p.wait() or 1)             # no (other) server of this launch exists: nothing unchecked serves
+        if proc:
+            signal_server(proc[0], signal.SIGSTOP)
+            try:
+                why = refusals(cfg, proc_python(proc[0]), proc[1])
+                if listening(proc[0]):
+                    why.append("the server opened its port before it could be checked.")
+            except Exception as e:              # a check that cannot run is a refusal
+                why = [f"the safety checks failed: {e}"]
+        else:
+            why = ["the server process to check could not be found."]
+        if why:
+            print(f"stopping {mid} ...", flush=True)
+            p.kill()                            # first: a start that saw its server fail could start it again
+            p.wait()
+            if proc:
+                signal_server(proc[0], signal.SIGKILL)   # frozen, it could not drain for `runtime stop`
+            stop_exact(name, {"owner_id": st["owner_id"]})   # this owner only (no instance id yet while starting)
+            now = strata_json("runtime", "status", "--profile", name)
+            gone = now.get("state") == "stopped" or (live(now) is not None and now.get("owner_id") != st["owner_id"])
+            sys.exit(f"{mid} {'stopped' if gone else 'NOT stopped (' + now.get('state', 'unknown') + ')'}, because\n- "
+                     + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
+        signal_server(proc[0], signal.SIGCONT)
+        done.add(st["owner_id"])
+        deadline = time.monotonic() + LAUNCH_LIMIT
+        while True:                             # also after `strata runtime start` stopped waiting (exit 8)
+            now = strata_json("runtime", "status", "--profile", name)
+            if now.get("owner_id") == st["owner_id"] and now.get("state") in ("ready", "failed"):
+                break
+            if live(now) is not None and now.get("owner_id") != st["owner_id"]:
+                break                           # that owner has ended
+            if time.monotonic() > deadline:
+                p.kill()
+                p.wait()
+                stop_exact(name, {"owner_id": st["owner_id"]})
+                sys.exit(f"{mid} did not become ready in {LAUNCH_LIMIT // 60} min: stopped")
+            time.sleep(0.5)
+        inst = now.get("instance_id")
+        if now.get("state") == "ready" and inst and now.get("owner_id") == st["owner_id"] and now.get("child_pid") == proc[0]:
+            private_dir(STARTED.parent)
+            write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")   # the one it launched
+            if p.wait() != 0:
+                print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
+            sys.exit(0)
+        # that owner failed or ended: the same start may run the profile again under a new owner; launched() follows it
 
 
 def measured(root_pid):
