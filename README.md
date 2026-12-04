@@ -174,7 +174,9 @@ your settings on top, and points a Strata profile named `omarchy-<id>` at that c
 A profile is the plugin's only when it is named `omarchy-<id>` and points at the plugin's copy for that same model,
 `configs/<id>.json`. Any other is yours: the plugin leaves it alone, says so, does not start that model, and never shows
 it as running or stops it (Start of another model, Stop, idle stop). It decides this from `strata profile list`, so it
-looks at the profiles Strata really uses, also when `STRATA_PROFILE_DIR` moves them.
+looks at the profiles Strata really uses, also when `STRATA_PROFILE_DIR` moves them. A running server counts as the
+plugin's only when it runs the current revision of the plugin's profile or the plugin started it; one of the same name
+started from a profile elsewhere is never shown, stopped or signalled, and Start refuses to run over it.
 
 ## A source checkout or fork
 
@@ -274,6 +276,7 @@ strata-profiles clean          stop and remove the plugin's profiles, configs an
 | `~/.config/strata/profiles/omarchy-<id>.json` | The plugin's Strata profiles, one per model. |
 | `~/.local/state/strata/runtime/omarchy-<id>.server.log` | The server log (**Log**). |
 | `strata-<id>.log` in the Strata folder | The engine log: placement, VRAM, speed. |
+| `~/.local/state/strata-control/started.json` | The servers the plugin started (owner-only), so a model it started stays its own after Apply. |
 | `~/.config/omarchy/shell.json` | The widget settings. |
 
 ## Troubleshooting

@@ -59,6 +59,8 @@ CONFIGS = CONF / "configs"
 PROFILES = Path(os.environ.get("STRATA_PROFILE_DIR") or CONF / "profiles").expanduser()
 RUNTIME = Path(os.environ.get("STRATA_RUNTIME_DIR")
                or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata" / "runtime").expanduser()
+# the instances this tool started, {profile: instance id}: a server keeps running on its old profile revision after Apply
+STARTED = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "strata-control" / "started.json"
 os.environ["PATH"] = f"{Path.home()}/.local/bin:{os.environ.get('PATH', '')}"
 
 
@@ -107,9 +109,28 @@ def ours(name, source_config):
 
 
 def profiles():
-    """{profile name: the run config it points at}, as Strata lists them, or None when it does not answer."""
+    """{profile name: {"source_config", "revision"}}, as Strata lists them, or None when it does not answer."""
     d = strata_json("profile", "list")
-    return {p["id"]: p.get("source_config") for p in d.get("profiles", [])} if d.get("ok") else None
+    return {p["id"]: p for p in d.get("profiles", [])} if d.get("ok") else None
+
+
+def started():
+    try:
+        return json.loads(STARTED.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def mine(name, st, prof):
+    """Whether the live instance in runtime status `st` is this tool's: the runtime folder is shared, so one of the
+    same name can come from a profile elsewhere (STRATA_PROFILE_DIR).  Ours when it runs the current revision of our
+    profile `prof`, or when this tool started it (it keeps its old revision after Apply)."""
+    return bool(st.get("instance_id")) and (st.get("profile_revision") == (prof or {}).get("revision")
+                                            or started().get(name) == st["instance_id"])
+
+
+def live(st):
+    return st.get("state", "stopped") != "stopped"
 
 
 def strata(*args, check=True):
@@ -277,7 +298,7 @@ def apply(ids=None):
             out.chmod(0o600)  # copies an older version wrote with the default umask
 
         name = profile_name(mid)
-        cur = (strata_json("profile", "show", name).get("profile") or {"source_config": profs[name]}) if name in profs else None
+        cur = (strata_json("profile", "show", name).get("profile") or profs[name]) if name in profs else None
         if cur is not None and not ours(name, cur.get("source_config")):
             print(f"{mid}: profile {name} points at {cur.get('source_config')}, not at this tool's copy: "
                   f"left alone (rename or remove that profile to use {mid} here)")
@@ -301,11 +322,13 @@ def status(mid, profs, poll=False):
     the model list go through here, so a profile of the person's is never reported, measured or stopped.  With `poll`
     (the bar asks every few seconds) a profile with no runtime record is taken as stopped without asking Strata."""
     name = profile_name(mid)
-    if not profs or not ours(name, profs.get(name)):
+    prof = (profs or {}).get(name)
+    if not prof or not ours(name, prof.get("source_config")):
         return {}
     if poll and not (RUNTIME / f"{name}.json").exists():
         return {}
-    return strata_json("runtime", "status", "--profile", name)
+    st = strata_json("runtime", "status", "--profile", name)
+    return st if mine(name, st, prof) else {}
 
 
 def stop():
@@ -313,10 +336,15 @@ def stop():
     profs = profiles()
     if profs is None:
         sys.exit("strata profile list gave no answer: nothing stopped")
-    for name, src in sorted(profs.items()):
-        if ours(name, src) and strata_json("runtime", "status", "--profile", name).get("state", "stopped") != "stopped":
-            print(f"stopping {Path(src).stem} ...", flush=True)
+    for name, prof in sorted(profs.items()):
+        if not ours(name, prof.get("source_config")):
+            continue
+        st = strata_json("runtime", "status", "--profile", name)
+        if live(st) and mine(name, st, prof):
+            print(f"stopping {Path(prof['source_config']).stem} ...", flush=True)
             strata("runtime", "stop", "--profile", name, "--wait", "60")
+        elif live(st):
+            print(f"{name}: a server of this name runs from another profile: left alone", flush=True)
 
 
 def idle_seconds(snap, now):
@@ -430,11 +458,15 @@ def pillow_safe(version):
     return bool(m) and int(m.group(1)) >= 13
 
 
-def serving_process(profile):
+def serving_process(profile, revision=None):
     """(pid, folder) of the profile's server process, or None.  Strata's runtime starts it as `python -m serve.server`
     with that folder as its working directory (strata_control/runtime.py); it need not be the install_dir
-    `models list` reports (STRATA_INSTALL_DIR, or a terminal install serving a setup folder)."""
-    pid = strata_json("runtime", "status", "--profile", profile).get("child_pid")
+    `models list` reports (STRATA_INSTALL_DIR, or a terminal install serving a setup folder).  With `revision`, only
+    an instance started from that profile revision counts: one of the same name from elsewhere is never signalled."""
+    st = strata_json("runtime", "status", "--profile", profile)
+    if revision and st.get("profile_revision") != revision:
+        return None
+    pid = st.get("child_pid")
     try:
         return int(pid), os.readlink(f"/proc/{int(pid)}/cwd")
     except (TypeError, ValueError, OSError):
@@ -511,6 +543,12 @@ def start(mid):
     if why:
         sys.exit(f"{mid} not started, because\n- " + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
     stop()
+    if live(strata_json("runtime", "status", "--profile", name)):
+        sys.exit(f"{mid} not started: a server named {name} runs from a profile that is not this tool's "
+                 "(another STRATA_PROFILE_DIR?); it is left alone")
+    revision = ((profiles() or {}).get(name) or {}).get("revision")
+    if not revision:
+        sys.exit(f"{mid} not started: Strata did not list the profile {name}")
     print(f"starting {mid}, loading can take a few minutes ...", flush=True)
     p = subprocess.Popen([*STRATA, "runtime", "start", "--profile", name, "--wait", "600"])
     # The same checks again on the process that actually serves, in case it is not what launch_python() saw.  The
@@ -519,11 +557,11 @@ def start(mid):
     # its port is refused too.
     proc, deadline = None, time.monotonic() + 120
     while proc is None and p.poll() is None and time.monotonic() < deadline:
-        proc = serving_process(name)
+        proc = serving_process(name, revision)
         if proc is None:
             time.sleep(0.05)
     if proc is None and p.poll() in (None, 0):
-        proc = serving_process(name)
+        proc = serving_process(name, revision)
     if proc is None and p.poll() not in (None, 0):
         sys.exit(p.returncode)                  # it did not start: nothing serves
     if proc:
@@ -546,7 +584,12 @@ def start(mid):
         sys.exit(f"{mid} {'stopped' if now == 'stopped' else 'NOT stopped (' + now + ')'}, because\n- "
                  + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
     signal_server(proc[0], signal.SIGCONT)
-    sys.exit(p.wait())
+    rc = p.wait()
+    inst = strata_json("runtime", "status", "--profile", name).get("instance_id")
+    if rc == 0 and inst:                        # nothing of this name ran before it: this instance is ours
+        private_dir(STARTED.parent)
+        write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")
+    sys.exit(rc)
 
 
 def measured(root_pid):
@@ -779,13 +822,21 @@ def clean():
     profs = profiles()
     if profs is None:
         sys.exit("strata profile list gave no answer: nothing removed")
-    for name, src in sorted(profs.items()):
+    keep = set()                                # configs a server not ours may run on
+    for name, prof in sorted(profs.items()):
+        src = prof.get("source_config")
         if not name.startswith(PREFIX):
             continue
         if not ours(name, src):
             print(f"{name}: not this tool's, left alone")
             continue
-        if strata_json("runtime", "status", "--profile", name).get("state", "stopped") != "stopped":
+        st = strata_json("runtime", "status", "--profile", name)
+        if live(st) and not mine(name, st, prof):
+            print(f"{name}: a server of this name runs from another profile: it, its logs, this profile and its config "
+                  "are left alone")
+            keep.add(os.path.realpath(src))
+            continue
+        if live(st):
             print(f"stopping {name} ...", flush=True)
             strata("runtime", "stop", "--profile", name, "--wait", "60")
         for f in (RUNTIME / f"{name}.server.log", RUNTIME / f"{name}.host.log"):
@@ -800,12 +851,14 @@ def clean():
             print(f"{name}: removed")
         else:
             print(f"{name}: stopped, but its file is not in {PROFILES}: remove it from Strata's profile folder")
-    used = {os.path.realpath(s) for n, s in profs.items() if s and not ours(n, s)}
+    used = keep | {os.path.realpath(p["source_config"]) for n, p in profs.items()
+                   if p.get("source_config") and not ours(n, p["source_config"])}
     for f in sorted(CONFIGS.glob("*.json")):
         if os.path.realpath(f) in used:
-            print(f"{f}: kept, a profile of yours points at it")
+            print(f"{f}: kept, a profile or server not this tool's may use it")
         else:
             f.unlink()
+    STARTED.unlink(missing_ok=True)
     if CONFIGS.exists() and not any(CONFIGS.iterdir()):
         CONFIGS.rmdir()                         # left when something else is there: that is not ours to delete
         print(f"{CONFIGS}: removed")

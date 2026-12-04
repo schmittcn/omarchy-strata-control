@@ -70,6 +70,8 @@ sp.strata_json = lambda *a: {"child_pid": os.getpid()}
 assert sp.serving_process("p") == (os.getpid(), os.getcwd())
 sp.strata_json = lambda *a: {"state": "stopped", "child_pid": None}
 assert sp.serving_process("p") is None
+sp.strata_json = lambda *a: {"child_pid": os.getpid(), "profile_revision": "r2"}       # same name, other revision
+assert sp.serving_process("p", "r1") is None and sp.serving_process("p", "r2") == (os.getpid(), os.getcwd())
 sp.strata_json = real
 
 # /?q= links: the page may fill in the question, not send it (Niko1221/Strata#4221); unreadable counts as sending
@@ -243,20 +245,26 @@ assert run_idle(30, quiet, inst="other") == []                                  
 # Strata decides: profiles come from `strata profile list` (its own folder, wherever STRATA_PROFILE_DIR puts it),
 # runtime state from `strata runtime status`; the files in sp.PROFILES are only removed by clean, never trusted
 class FakeStrata:
+    """profs: {name: config}, each at revision "r-<name>"; running: names on that revision, or {name: other revision}
+    for a server of the same name started from a profile elsewhere (the runtime folder is shared)."""
     def __init__(self, profs, running, ok=True):
-        self.profs, self.running, self.ok, self.stopped = profs, set(running), ok, []
+        self.profs, self.ok, self.stopped = profs, ok, []
+        self.running = running if isinstance(running, dict) else {n: f"r-{n}" for n in running}
     def json(self, *a):
         if a[:2] == ("profile", "list"):
-            return {"ok": True, "profiles": [{"id": n, "source_config": c} for n, c in self.profs.items()]} if self.ok else {}
+            return {"ok": True, "profiles": [{"id": n, "source_config": c, "revision": f"r-{n}"}
+                                             for n, c in self.profs.items()]} if self.ok else {}
         if a[:2] == ("profile", "show"):
             return {"ok": True, "profile": {"id": a[2], "source_config": self.profs[a[2]], "overrides": {}}}
         if a[:2] == ("runtime", "status"):
-            return {"state": "ready" if a[3] in self.running else "stopped", "instance_id": "i1"}
+            n = a[3]
+            return {"state": "ready", "instance_id": f"i-{n}-{self.running[n]}", "profile_revision": self.running[n]} \
+                if n in self.running else {"state": "stopped"}
         return {}
     def run(self, *a, **k):
         if a[:2] == ("runtime", "stop"):
             self.stopped.append(a[3])
-            self.running.discard(a[3])
+            self.running.pop(a[3], None)
     def __enter__(self):
         self.real = (sp.strata_json, sp.strata, sp.models)
         sp.strata_json, sp.strata = self.json, self.run
@@ -266,7 +274,8 @@ class FakeStrata:
         sp.strata_json, sp.strata, sp.models = self.real
 
 with tempfile.TemporaryDirectory() as d:
-    real = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES)
+    real, real_started = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES), sp.STARTED
+    sp.STARTED = Path(d) / "started.json"
     sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES = Path(d) / "p", Path(d) / "r", Path(d) / "c", Path(d) / "patches.json"
     for f in (sp.PROFILES, sp.RUNTIME, sp.CONFIGS):
         f.mkdir()
@@ -285,6 +294,33 @@ with tempfile.TemporaryDirectory() as d:
             assert sp.status("b", sp.profiles(), poll=True) == {}
             (sp.RUNTIME / "omarchy-b.json").write_text("{}")
             assert sp.status("b", sp.profiles(), poll=True)["state"] == "ready"
+        # a server of our profile's name started from a profile elsewhere runs on another revision: not ours, so it is
+        # neither shown nor stopped, and start refuses instead of freezing it; one this tool started stays ours after
+        # Apply moved the profile to a new revision
+        sp.STARTED = Path(d) / "started.json"
+        with FakeStrata({"omarchy-b": C("b")}, {"omarchy-b": "r-elsewhere"}) as f:
+            assert sp.status("b", sp.profiles()) == {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                sp.stop()
+            assert f.stopped == [] and not sp.mine("omarchy-b", {"state": "ready"}, {"revision": None})
+            sp.STARTED.write_text(json.dumps({"omarchy-b": "i-omarchy-b-r-elsewhere"}))
+            assert sp.status("b", sp.profiles())["state"] == "ready"
+            sp.STARTED.unlink()
+            real_apply, sp.apply = sp.apply, lambda ids=None: set(ids)
+            real_checks = sp.launch_python, sp.refusals
+            sp.launch_python, sp.refusals = lambda: ("py", {}, "/s"), lambda *a: []         # the safety checks pass
+            Path(C("b")).write_text("{}")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sp.start("b")
+                raise AssertionError("started over a server not ours")
+            except SystemExit as e:
+                assert "left alone" in str(e), e
+            finally:
+                sp.apply = real_apply
+                sp.launch_python, sp.refusals = real_checks
+            assert f.stopped == []
+
         # no answer from Strata: nothing is ours, nothing stopped, nothing removed
         with FakeStrata({"omarchy-b": C("b")}, {"omarchy-b"}, ok=False) as f:
             assert sp.status("b", sp.profiles()) == {}
@@ -306,17 +342,23 @@ with tempfile.TemporaryDirectory() as d:
         for n, c in profs.items():
             (sp.PROFILES / f"{n}.json").write_text(json.dumps({"source_config": c}))
         (sp.PROFILES / "omarchy-b.json").write_text("not json")      # Strata's file is elsewhere: ours, not removable here
-        for f in ("omarchy-a.server.log", "omarchy-a.host.log", "omarchy-c.server.log"):
+        profs["omarchy-d"] = C("d")
+        Path(C("d")).write_text("{}")
+        (sp.PROFILES / "omarchy-d.json").write_text(json.dumps({"source_config": C("d")}))
+        for f in ("omarchy-a.server.log", "omarchy-a.host.log", "omarchy-c.server.log", "omarchy-d.server.log"):
             (sp.RUNTIME / f).write_text("")
-        with FakeStrata(profs, {"omarchy-a", "omarchy-c"}) as f:
+        sp.STARTED.write_text("{}")
+        with FakeStrata(profs, {"omarchy-a": "r-omarchy-a", "omarchy-c": "r-omarchy-c", "omarchy-d": "r-elsewhere"}) as f:
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 sp.clean()
             assert f.stopped == ["omarchy-a"], f.stopped
         assert sorted(p.name for p in sp.PROFILES.iterdir()) == ["launch-q.json", "my-shared.json", "omarchy-b.json",
-                                                                "omarchy-c.json", "omarchy-x.json"]
-        assert sorted(p.name for p in sp.RUNTIME.iterdir()) == ["omarchy-b.json", "omarchy-c.server.log"]
-        assert sorted(p.name for p in sp.CONFIGS.iterdir()) == ["c.json", "shared.json"] and sp.PATCHES.exists()
+                                                                "omarchy-c.json", "omarchy-d.json", "omarchy-x.json"]
+        assert sorted(p.name for p in sp.RUNTIME.iterdir()) == ["omarchy-b.json", "omarchy-c.server.log", "omarchy-d.server.log"]
+        assert sorted(p.name for p in sp.CONFIGS.iterdir()) == ["c.json", "d.json", "shared.json"] and sp.PATCHES.exists()
+        assert not sp.STARTED.exists()
         assert "omarchy-b: stopped, but its file is not in" in out.getvalue()
     finally:
         sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES = real
+        sp.STARTED = real_started
 print("ok")
