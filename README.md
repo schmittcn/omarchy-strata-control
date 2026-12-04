@@ -171,8 +171,12 @@ keep VRAM free:
 your settings on top, and points a Strata profile named `omarchy-<id>` at that copy. Models start and stop with
 `strata runtime --profile omarchy-<id>`. Strata's updates never touch the copies; the next start applies again.
 
-A profile named `omarchy-<id>` that points anywhere else is yours: the plugin leaves it alone, says so, does not
-start that model, and never shows it as running or stops it (Start of another model, Stop, idle stop).
+A profile is the plugin's only when it is named `omarchy-<id>` and points at the plugin's copy for that same model,
+`configs/<id>.json`. Any other is yours: the plugin leaves it alone, says so, does not start that model, and never shows
+it as running or stops it (Start of another model, Stop, idle stop). It decides this from `strata profile list`, so it
+looks at the profiles Strata really uses, also when `STRATA_PROFILE_DIR` moves them. A running server counts as the
+plugin's only when it runs the current revision of the plugin's profile or the plugin started it; one of the same name
+started from a profile elsewhere is never shown, stopped or signalled, and Start refuses to run over it.
 
 ## A source checkout or fork
 
@@ -272,6 +276,7 @@ strata-profiles clean          stop and remove the plugin's profiles, configs an
 | `~/.config/strata/profiles/omarchy-<id>.json` | The plugin's Strata profiles, one per model. |
 | `~/.local/state/strata/runtime/omarchy-<id>.server.log` | The server log (**Log**). |
 | `strata-<id>.log` in the Strata folder | The engine log: placement, VRAM, speed. |
+| `~/.local/state/strata-control/started.json` | The servers the plugin started (owner-only), so a model it started stays its own after Apply. |
 | `~/.config/omarchy/shell.json` | The widget settings. |
 
 ## Troubleshooting
@@ -296,8 +301,8 @@ omarchy plugin remove io.github.schmittcn.strata-control
 ```
 
 `clean` stops a running model and removes the plugin's `omarchy-*` profiles, the patched configs in
-`~/.config/strata/configs/` and their server logs. It keeps your `patches.json`, and an `omarchy-*` profile that points
-elsewhere (it is yours). Without `clean`, a running model keeps running and those files stay (see [Files](#files)).
+`~/.config/strata/configs/` and their server logs. It keeps your `patches.json`, every profile that is yours (see
+[How it works](#how-it-works)), and a patched config one of your profiles points at. Without `clean`, a running model keeps running and those files stay (see [Files](#files)).
 
 ## Development
 
