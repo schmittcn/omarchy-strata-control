@@ -70,26 +70,53 @@ with tempfile.TemporaryDirectory() as d:
     assert not sp.image_prompts_private(d)
     (serve / "images.py").write_text('cmd = ["sd-cli", "--prompt-file", prompt_file]')
     assert sp.image_prompts_private(d)
-# the serving copy is the server process's working directory, not the install_dir `models list` reports
-real = sp.strata_json
-sp.strata_json = lambda *a: {"child_pid": os.getpid()}
-assert sp.serving_process("p") == (os.getpid(), os.getcwd())
-sp.strata_json = lambda *a: {"state": "stopped", "child_pid": None}
-assert sp.serving_process("p") is None
-# with a marker, only the server this start launched counts: its environment carries the marker (launched_by)
+# launched(): only the host and server of this launch count (their environment carries its marker); it follows that
+# host for as long as it runs, also after `strata runtime start` gave up waiting (review of 7831441)
 import subprocess as _sp
-kid = _sp.Popen([sys.executable, "-c", "print(1, flush=True); import time; time.sleep(30)"],
-                env={**os.environ, sp.LAUNCH_ENV: "m1"}, stdout=_sp.PIPE)
-kid.stdout.readline()                                                    # running its own program (environ is its own)
+def marked(m):
+    k = _sp.Popen([sys.executable, "-c", "print(1, flush=True); import time; time.sleep(30)"],
+                  env={**os.environ, sp.LAUNCH_ENV: m}, stdout=_sp.PIPE)
+    k.stdout.readline()                                                  # running its own program (environ is its own)
+    return k
+class P:                                                                 # `strata runtime start`
+    def __init__(self, rc=None): self.rc, self.killed = rc, False
+    def poll(self): return self.rc
+    def wait(self): return self.rc
+    def kill(self): self.killed, self.rc = True, -9
+host, kid, other = marked("m1"), marked("m1"), marked("m2")
+real_json, real_sleep = sp.strata_json, sp.time.sleep
 try:
-    sp.strata_json = lambda *a: {"child_pid": kid.pid}
     assert sp.launched_by(kid.pid, "m1") and not sp.launched_by(kid.pid, "m2") and not sp.launched_by(os.getpid(), "m1")
-    assert sp.serving_process("p", "m1") == (kid.pid, os.getcwd()) and sp.serving_process("p", "m2") is None
     assert not sp.launched_by(None, "m1")
+    def seq(*answers):
+        it = iter(answers)
+        sp.strata_json = lambda *a: next(it)
+    sp.time.sleep = lambda s: None
+    starting = {"state": "starting", "owner_id": "o1", "host_pid": host.pid, "child_pid": None}
+    serving = {**starting, "child_pid": kid.pid}
+    # a slow start: p's own wait ran out (rc 8) while our host goes on; the server is still found and checked
+    seq({"state": "stopped"}, starting, starting, starting, serving)
+    st, proc = sp.launched("p", P(8), "m1")
+    assert proc == (kid.pid, os.getcwd()) and st["owner_id"] == "o1", (st, proc)
+    # a server of the same name from another launch (no marker, or another one) is never taken
+    seq(starting, {**starting, "child_pid": other.pid}, {"state": "stopped"})
+    assert sp.launched("p", P(), "m1") == ({"owner_id": "o1"}, None)            # our host ended: nothing serves
+    seq({**starting, "host_pid": other.pid, "owner_id": "o2"}, {"state": "stopped"})
+    assert sp.launched("p", P(1), "m1") == ({}, None)                           # p ended before a host of its own
+    # no answer from Strata is not "our host ended": keep following
+    seq(starting, {}, {}, serving)
+    assert sp.launched("p", P(), "m1")[1] == (kid.pid, os.getcwd())
+    # past the limit the launch ends: p is killed and that exact owner is returned to be stopped
+    p = P()
+    seq(starting, starting, starting)
+    assert sp.launched("p", p, "m1", limit=-1) == ({"owner_id": "o1"}, None) and p.killed
+    seq(*[{"state": "stopped"}] * 3, starting)                                    # killed while its host started
+    assert sp.launched("p", P(), "m1", limit=-1) == ({"owner_id": "o1"}, None)
 finally:
-    kid.kill()
-    kid.wait()
-sp.strata_json = real
+    sp.strata_json, sp.time.sleep = real_json, real_sleep
+    for k in (host, kid, other):
+        k.kill()
+        k.wait()
 
 # /?q= links: the page may fill in the question, not send it (Niko1221/Strata#4221); unreadable counts as sending
 with tempfile.TemporaryDirectory() as d:
@@ -245,9 +272,9 @@ assert sp.yours(patches, "coder") == ["--max-context"] and sp.yours({}, "x") == 
 def run_idle(minutes, snap, inst="i1"):
     stopped, real = [], (sp.models, sp.status, sp.strata_json, sp.strata, sp.time.time)
     sp.models = lambda: [{"id": "a"}, {"id": "b"}]
-    sp.status = lambda mid, profs, poll=False: {"state": "ready", "instance_id": inst} if mid == "b" else {}
+    sp.status = lambda mid, profs, poll=False: {"state": "ready", "owner_id": "o1", "instance_id": inst} if mid == "b" else {}
     sp.strata_json = lambda *a: {"snapshot": snap}
-    sp.strata = lambda *a, **k: stopped.append(a)
+    sp.strata = lambda *a, **k: stopped.append(a) or subprocess.CompletedProcess(a, 0, "", "")
     sp.time.time = lambda: 10_000
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -256,7 +283,8 @@ def run_idle(minutes, snap, inst="i1"):
         sp.models, sp.status, sp.strata_json, sp.strata, sp.time.time = real
     return stopped
 quiet = {"instance": {"id": "i1", "boot_time": 10_000 - 31 * 60}, "work": {}}
-assert run_idle(30, quiet) == [("runtime", "stop", "--profile", "omarchy-b", "--wait", "60")]
+assert run_idle(30, quiet) == [("runtime", "stop", "--profile", "omarchy-b", "--wait", "60",
+                                "--if-owner-id", "o1", "--if-instance-id", "i1")]          # only the server checked
 assert run_idle(45, quiet) == []                                                   # not idle long enough
 assert run_idle(30, {**quiet, "work": {"active": 1}}) == []                        # a request runs
 assert run_idle(30, quiet, inst="other") == []                                     # the snapshot is another server's
@@ -280,7 +308,8 @@ class FakeStrata:
             n = a[3]
             if self.running.get(n) == "?":
                 return {}                                                     # no answer
-            return {"state": "ready", "instance_id": f"i-{n}-{self.running[n]}", "profile_revision": self.running[n]} \
+            return {"state": "ready", "instance_id": f"i-{n}-{self.running[n]}", "owner_id": f"o-{n}",
+                    "profile_revision": self.running[n]} \
                 if n in self.running else {"state": "stopped"}
         return {}
     def run(self, *a, **k):
@@ -288,8 +317,15 @@ class FakeStrata:
         if a[:2] == ("profile", "create") or a[:2] == ("profile", "use-config"):
             self.profs[a[2]] = a[4]
         if a[:2] == ("runtime", "stop"):
-            self.stopped.append(a[3])
-            self.running.pop(a[3], None)
+            n = a[3]
+            want = dict(zip(a[6::2], a[7::2]))                                # --if-owner-id / --if-instance-id
+            now = self.json("runtime", "status", "--profile", n)
+            if any(now.get(k) != want[f] for k, f in (("owner_id", "--if-owner-id"), ("instance_id", "--if-instance-id"))
+                   if f in want):
+                return subprocess.CompletedProcess(a, 6, '{"error": "instance_changed_after_stop_plan"}', "")
+            self.stopped.append(n)
+            self.running.pop(n, None)
+        return subprocess.CompletedProcess(a, 0, "", "")
     def __enter__(self):
         if self.started:
             sp.STARTED.write_text(json.dumps({n: f"i-{n}-{self.running[n]}" for n in self.started}))
@@ -399,6 +435,44 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.PATCHES = real
         sp.STARTED = real_started
+# a server replaced between the check and the stop is not the one checked: the stop names the checked owner and instance,
+# so Strata refuses it; stop, idle stop and clean leave it, its logs and its profile (review of 7831441)
+class Replaced(FakeStrata):
+    """Each runtime status answer is the first one this tool read; the server running by the time it stops is new."""
+    def json(self, *a):
+        st = super().json(*a)
+        if a[:2] == ("runtime", "status") and st.get("instance_id") and not getattr(self, "swapped", False):
+            self.swapped = True
+            self.running[a[3]] = "r-new"                                      # a new instance after this answer
+            return st
+        return st
+with tempfile.TemporaryDirectory() as d:
+    real, real_started = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED
+    sp.PROFILES, sp.RUNTIME, sp.CONFIGS, sp.STARTED = Path(d) / "p", Path(d) / "r", Path(d) / "c", Path(d) / "s.json"
+    for f in (sp.PROFILES, sp.RUNTIME, sp.CONFIGS):
+        f.mkdir()
+    try:
+        c = str(sp.CONFIGS / "u.json")
+        Path(c).write_text("{}")
+        (sp.PROFILES / "omarchy-u.json").write_text(json.dumps({"source_config": c}))
+        (sp.RUNTIME / "omarchy-u.server.log").write_text("")
+        for run in (sp.stop, sp.clean):
+            with Replaced({"omarchy-u": c}, {"omarchy-u"}) as f:
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    run()
+                assert f.stopped == [] and f.running == {"omarchy-u": "r-new"}, (run, f.stopped)
+                assert "not the server that was checked" in out.getvalue(), out.getvalue()
+            assert (sp.PROFILES / "omarchy-u.json").exists() and (sp.RUNTIME / "omarchy-u.server.log").exists()
+        with FakeStrata({"omarchy-u": c}, {"omarchy-u"}) as f:                 # unchanged: stopped as before
+            with contextlib.redirect_stdout(io.StringIO()):
+                sp.stop()
+            assert f.stopped == ["omarchy-u"]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            assert not sp.stop_exact("omarchy-u", {"state": "ready"})          # nothing to pin: nothing stopped
+        assert "left alone" in out.getvalue()
+    finally:
+        (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED = real, real_started
+
 # no runtime status from Strata ("?"): never taken as stopped; stop, clean and start leave that profile alone
 with tempfile.TemporaryDirectory() as d:
     real, real_started = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED
