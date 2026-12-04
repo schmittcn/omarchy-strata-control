@@ -40,6 +40,7 @@ patches apply in file order, so put "*" first and specific ids after it:
   profile  serving overrides for `strata profile set` (port, parallel, host, ...)
 """
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -101,11 +102,27 @@ def profile_name(mid):
     return (PREFIX + re.sub(r"[^a-z0-9_-]", "-", mid.lower()))[:64]
 
 
+def config_path(mid, text):
+    """This tool's copy of `mid`'s run config with content `text`: configs/<id>-<hash>.json.  A copy is written once and
+    never changed or deleted, since a profile this tool cannot see (another STRATA_PROFILE_DIR) may point at it."""
+    return CONFIGS / f"{mid}-{hashlib.sha256(text.encode()).hexdigest()[:12]}.json"
+
+
 def ours(name, source_config):
-    """Whether profile `name`, pointing at `source_config`, is one this tool made: omarchy-<id> pointing at this tool's
-    copy for that same id, configs/<id>.json.  Any other profile is the person's."""
+    """Whether profile `name`, pointing at `source_config`, is one this tool made: omarchy-<id> pointing at one of this
+    tool's copies for that same id (configs/<id>-<hash>.json, or configs/<id>.json from before 0.3.7).  Any other
+    profile is the person's."""
     p = Path(source_config or "")
-    return p.parent == CONFIGS and p.suffix == ".json" and profile_name(p.stem) == name
+    if p.parent != CONFIGS or p.suffix != ".json":
+        return False
+    m = re.fullmatch(r"(.+)-[0-9a-f]{12}", p.stem)
+    return name in {profile_name(p.stem), profile_name(m.group(1)) if m else None}
+
+
+def patched(mid, profs):
+    """The copy this tool's profile for `mid` runs on, or None: the profile is not ours or not there."""
+    src = ((profs or {}).get(profile_name(mid)) or {}).get("source_config")
+    return Path(src) if ours(profile_name(mid), src) else None
 
 
 def profiles():
@@ -130,7 +147,10 @@ def mine(name, st, prof):
 
 
 def live(st):
-    return st.get("state", "stopped") != "stopped"
+    """Whether runtime status `st` shows a server: True, False, or None when Strata gave no state (no answer, an
+    error).  None is never taken as stopped: nothing is removed or started over it."""
+    state = st.get("state")
+    return None if not state else state != "stopped"
 
 
 def strata(*args, check=True):
@@ -289,13 +309,14 @@ def apply(ids=None):
         for p in matching(patches, mid):
             patch_config(cfg, p)
             overrides.update(p.get("profile", {}))
-        out = CONFIGS / f"{mid}.json"
         new = json.dumps(cfg, indent=1) + "\n"
-        changed = not out.exists() or out.read_text() != new
+        out = config_path(mid, new)
+        changed = not out.exists()
         if changed:
-            write_private(out, new)
-        else:
-            out.chmod(0o600)  # copies an older version wrote with the default umask
+            write_private(out, new)             # a new file: an existing copy is never rewritten
+        elif out.read_text() != new:
+            print(f"{mid}: {out} was changed by hand, not this tool's copy any more: left alone, {mid} not applied")
+            continue
 
         name = profile_name(mid)
         cur = (strata_json("profile", "show", name).get("profile") or profs[name]) if name in profs else None
@@ -340,8 +361,10 @@ def stop():
         if not ours(name, prof.get("source_config")):
             continue
         st = strata_json("runtime", "status", "--profile", name)
-        if live(st) and mine(name, st, prof):
-            print(f"stopping {Path(prof['source_config']).stem} ...", flush=True)
+        if live(st) is None:
+            print(f"{name}: Strata gave no runtime status: left alone", flush=True)
+        elif live(st) and mine(name, st, prof):
+            print(f"stopping {name.removeprefix(PREFIX)} ...", flush=True)
             strata("runtime", "stop", "--profile", name, "--wait", "60")
         elif live(st):
             print(f"{name}: a server of this name runs from another profile: left alone", flush=True)
@@ -530,8 +553,11 @@ def start(mid):
         sys.exit(f"unknown model {mid}; known: {' '.join(m['id'] for m in models())}")
     if mid not in apply([mid]):
         sys.exit(f"{mid} not started: its profile {profile_name(mid)} is not this tool's (see above)")
-    cfg = json.loads((CONFIGS / f"{mid}.json").read_text())
     name = profile_name(mid)
+    src = patched(mid, profiles())
+    if src is None:
+        sys.exit(f"{mid} not started: Strata did not list this tool's profile {name}")
+    cfg = json.loads(src.read_text())
     # Checked before anything starts, on the Python and the Strata folder the server will run on: a server that would
     # fail never exists, and the running model is left alone.
     try:
@@ -543,7 +569,10 @@ def start(mid):
     if why:
         sys.exit(f"{mid} not started, because\n- " + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
     stop()
-    if live(strata_json("runtime", "status", "--profile", name)):
+    now = live(strata_json("runtime", "status", "--profile", name))
+    if now is None:
+        sys.exit(f"{mid} not started: Strata gave no runtime status for {name}")
+    if now:
         sys.exit(f"{mid} not started: a server named {name} runs from a profile that is not this tool's "
                  "(another STRATA_PROFILE_DIR?); it is left alone")
     revision = ((profiles() or {}).get(name) or {}).get("revision")
@@ -578,7 +607,11 @@ def start(mid):
         print(f"stopping {mid} ...", flush=True)
         if proc:
             signal_server(proc[0], signal.SIGKILL)   # frozen, it could not drain for `runtime stop`
-        strata("runtime", "stop", "--profile", name, "--wait", "60", check=False)   # the host's record of it
+        st = strata_json("runtime", "status", "--profile", name)
+        if proc or st.get("profile_revision") == revision:   # ours (started from the revision just applied)
+            strata("runtime", "stop", "--profile", name, "--wait", "60", check=False)   # the host's record of it
+        elif live(st) is not False:
+            print(f"{name}: what runs under this name was not started from this tool's profile: left alone", flush=True)
         p.wait()
         now = strata_json("runtime", "status", "--profile", name).get("state", "unknown")
         sys.exit(f"{mid} {'stopped' if now == 'stopped' else 'NOT stopped (' + now + ')'}, because\n- "
@@ -664,11 +697,10 @@ def size_gb(path):
     return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 2**30
 
 
-def usable_vram(model, vram, dense_gb):
-    """The card as the model's own headroom settings leave it, for Strata's fit."""
-    cfg = CONFIGS / f"{model['id']}.json"
+def usable_vram(model, vram, dense_gb, cfg=None):
+    """The card as the model's own headroom settings leave it, for Strata's fit (`cfg`: our copy, if any)."""
     try:
-        args = json.loads((cfg if cfg.exists() else Path(model["source_config"])).read_text()).get("args", [])
+        args = json.loads((cfg or Path(model["source_config"])).read_text()).get("args", [])
     except (OSError, ValueError):
         return vram
     def flag(name):
@@ -694,6 +726,7 @@ def details():
     card smaller, --expert-vram caps the experts' share (the q36 engine fills the card up to it).
     """
     listing = strata_json("models", "list", "--installed")
+    profs = profiles()
     version = strata("--version", check=False).stdout.split("(")[0].strip()
     root = listing.get("install_dir", "")
     catalog, rows, vram, ram = None, {}, 0.0, None
@@ -715,7 +748,7 @@ def details():
         d = {"model_gb": round(weights, 1), "disk_gb": round(sum(size_gb(p) for p in paths), 1)}
         r = rows.get(m["id"])
         if catalog and ram:
-            f = catalog.fit_on({"memory_gb": r.memory_gb if r else round(weights, 1)}, ram, usable_vram(m, vram, catalog.DENSE_GB))
+            f = catalog.fit_on({"memory_gb": r.memory_gb if r else round(weights, 1)}, ram, usable_vram(m, vram, catalog.DENSE_GB, patched(m["id"], profs)))
             d.update(memory_gb=f["memoryGb"], vram_gb=f["vramUseGb"], ram_gb=f["ramUseGb"], spill_gb=f["spillGb"], estimate=not r)
         out["models"][m["id"]] = d
     print(json.dumps(out))
@@ -727,8 +760,8 @@ def model_disk():
     profs = profiles()
     for m in models():
         mid = m["id"]
-        cfg = CONFIGS / f"{mid}.json"
-        if not cfg.exists() or status(mid, profs, poll=True).get("state", "stopped") == "stopped":
+        cfg = patched(mid, profs)
+        if cfg is None or not cfg.exists() or status(mid, profs, poll=True).get("state", "stopped") == "stopped":
             continue
         args = json.loads(cfg.read_text()).get("args", [])
         weights = args[args.index("--native") + 1] if "--native" in args else None
@@ -816,13 +849,14 @@ def update_check():
 
 
 def clean():
-    """Undo what this tool made, for removing the plugin: our profiles (stopped first), the patched configs and the
-    server logs.  Profiles are taken from Strata's own list; any that is not ours stays, and so does a patched config
-    one of them points at (removing it would break that profile), and patches.json."""
+    """Undo what this tool made, for removing the plugin: our profiles (stopped first) and their server logs.  Profiles
+    are taken from Strata's own list; any that is not ours stays, and so does one whose state Strata does not report.
+    The patched copies stay too, as does patches.json: a profile in a folder Strata does not list now (another
+    STRATA_PROFILE_DIR) may run on a copy, and nothing here can see it.  The last line says how to remove them."""
     profs = profiles()
     if profs is None:
         sys.exit("strata profile list gave no answer: nothing removed")
-    keep = set()                                # configs a server not ours may run on
+    left = 0
     for name, prof in sorted(profs.items()):
         src = prof.get("source_config")
         if not name.startswith(PREFIX):
@@ -831,10 +865,13 @@ def clean():
             print(f"{name}: not this tool's, left alone")
             continue
         st = strata_json("runtime", "status", "--profile", name)
+        if live(st) is None:
+            print(f"{name}: Strata gave no runtime status: it and its logs are left alone")
+            left += 1
+            continue
         if live(st) and not mine(name, st, prof):
-            print(f"{name}: a server of this name runs from another profile: it, its logs, this profile and its config "
-                  "are left alone")
-            keep.add(os.path.realpath(src))
+            print(f"{name}: a server of this name runs from another profile: it, its logs and this profile are left alone")
+            left += 1
             continue
         if live(st):
             print(f"stopping {name} ...", flush=True)
@@ -851,18 +888,12 @@ def clean():
             print(f"{name}: removed")
         else:
             print(f"{name}: stopped, but its file is not in {PROFILES}: remove it from Strata's profile folder")
-    used = keep | {os.path.realpath(p["source_config"]) for n, p in profs.items()
-                   if p.get("source_config") and not ours(n, p["source_config"])}
-    for f in sorted(CONFIGS.glob("*.json")):
-        if os.path.realpath(f) in used:
-            print(f"{f}: kept, a profile or server not this tool's may use it")
-        else:
-            f.unlink()
-    STARTED.unlink(missing_ok=True)
-    if CONFIGS.exists() and not any(CONFIGS.iterdir()):
-        CONFIGS.rmdir()                         # left when something else is there: that is not ours to delete
-        print(f"{CONFIGS}: removed")
+    if not left:
+        STARTED.unlink(missing_ok=True)
     print(f"{PATCHES} is kept: your settings")
+    if CONFIGS.exists():
+        print(f"The patched run configs stay in {CONFIGS}: a profile in another Strata profile folder may use them. "
+              f"If none does: rm -r {shlex.quote(str(CONFIGS))}")
 
 
 def edit():
