@@ -20,6 +20,8 @@ A profile of that name that points anywhere else is the person's own: it is left
   strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start a model at login")
   strata-profiles.py crashed ID    why ID's server ended on its own since the last start, told once (for the bar's notification)
   strata-profiles.py update-check  is there a newer Strata? ($STRATA_UPDATE_CHECK, else `strata update --check`)
+  strata-profiles.py connect [APP] set up an app (opencode, claude-code, ...) for the running model; asks which, and before writing
+  strata-profiles.py add-model     Strata's own setup for another model, without starting it
   strata-profiles.py monitor       `strata monitor`, the terminal UI, with the resolved command
 
 STRATA_CLI picks the strata command (default `strata`). For a source checkout, its folder is enough:
@@ -1095,6 +1097,50 @@ def cpu_sample(seconds=0.25, disk=None):
     return out
 
 
+def connect(app=None):
+    """`strata connect` for the model this tool serves: address, name and context come from the running server, since
+    Strata's own defaults are those of `strata launch`.  Strata shows what it will write and asks first."""
+    profs = profiles()
+    m, st = next(((m, st) for m in models() for st in [status(m["id"], profs)] if st.get("state") == "ready"), (None, {}))
+    if not m or not st.get("api_url"):
+        sys.exit("No model is ready: start one first, then connect the app.")
+    url = st["api_url"].rstrip("/")
+    cfg = patched(m["id"], profs)
+    snap = strata_json("status").get("snapshot") or {}
+    same = (snap.get("instance") or {}).get("id") == st.get("instance_id")      # else it is another server's
+    engine = (snap.get("engine") or {}) if same else {}
+    name, context = engine.get("model") or m.get("name") or m["id"], engine.get("max_context") or live_context(m, cfg)
+    try:
+        key = json.loads(cfg.read_text()).get("api_key")
+    except (OSError, ValueError, AttributeError):
+        key = None
+    print(f"Address  {url}/v1\nModel    {name}\nAPI key  "
+          + (f'the "api_key" in {cfg}' if key else "none needed (an app that insists: any text)") + "\n", flush=True)
+    if not app:
+        try:
+            apps = json.loads(strata("connect", "--output", "json", check=False).stdout)["harnesses"]
+        except (ValueError, KeyError):
+            sys.exit("This Strata has no `strata connect`: enter the address and the model in the app by hand.")
+        ids = {a["title"]: a["id"] for a in apps if a.get("speaks") != "the Strata app"}     # that one connects itself
+        other = "Another app: use the address above"
+        try:
+            p = subprocess.run(["gum", "choose", "--header", "Which app should use it?", *ids, other], stdout=subprocess.PIPE, text=True)
+        except FileNotFoundError:
+            sys.exit(f"strata-profiles connect APP, with one of: {' '.join(ids.values())}")
+        if p.returncode != 0:
+            sys.exit(130)
+        app = ids.get(p.stdout.strip())
+        if not app:
+            return
+    args = ["connect", app, "--url", url, "--model", name, "--write"]
+    if context:
+        args += ["--context", str(context)]
+    if key:
+        os.environ["STRATA_CONTROL_API_KEY"] = key      # not on the command line: other accounts could read it there
+        args += ["--key-env", "STRATA_CONTROL_API_KEY"]
+    os.execvp(STRATA[0], [*STRATA, *args])
+
+
 def update_check():
     """$STRATA_UPDATE_CHECK when set (a shell command, e.g. a fork's own check), else `strata update --check` in short.
     The last line says "update available" or "up to date"; the plugin offers the update on the first."""
@@ -1189,5 +1235,7 @@ if __name__ == "__main__":
     elif cmd == "edit": edit()
     elif cmd == "clean": clean()
     elif cmd == "update-check": update_check()
+    elif cmd == "connect" and len(rest) <= 1: connect(*rest)
+    elif cmd == "add-model" and not rest: os.execvp(STRATA[0], [*STRATA, "install", "--setup", "--no-start"])
     elif cmd == "monitor": os.execvp(STRATA[0], [*STRATA, "monitor", *rest])
     else: print(__doc__.strip()); sys.exit(0 if cmd in ("help", "-h", "--help") else 2)

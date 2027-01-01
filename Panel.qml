@@ -76,6 +76,8 @@ Panel {
     close()
   }
 
+  function toolInTerminal(args) { inTerminal("python3 " + Util.shellQuote(tool) + " " + args) }
+
   function contextLabel(tokens) {
     var n = Number(tokens || 0)
     return n >= 1024 ? Math.round(n / 1024) + "K" : ""
@@ -138,7 +140,7 @@ Panel {
       }
       patchesPath = data.patches || ""
       errorText = data.error ? String(data.error)
-        : models.length === 0 ? "No models found: set one up with strata launch" : ""
+        : models.length === 0 ? "No models found: set one up with Add model" : ""
       watchReady()
     } catch (e) {
       // no JSON at all: the helper did not run (no python3) or crashed
@@ -469,7 +471,7 @@ Panel {
               ActionButton {
                 text: "TUI Monitor"; iconText: "󰆍"
                 tooltipText: "strata monitor: the full terminal UI"
-                onClicked: root.inTerminal("python3 " + Util.shellQuote(root.tool) + " monitor")
+                onClicked: root.toolInTerminal("monitor")
               }
               ActionButton {
                 text: "Web UI"; iconText: "󰖟"
@@ -520,7 +522,21 @@ Panel {
             width: parent.width
             spacing: Style.space(4)
 
-            PanelSectionHeader { text: "MODELS"; foreground: root.fg; fontFamily: root.fontName }
+            Item {
+              width: parent.width
+              implicitHeight: addModel.implicitHeight
+              PanelSectionHeader {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "MODELS"; foreground: root.fg; fontFamily: root.fontName
+              }
+              ActionButton {
+                id: addModel
+                anchors.right: parent.right
+                text: "Add model"; iconText: "󰐕"
+                tooltipText: "Strata's own setup in a terminal: pick and download a model"
+                onClicked: root.toolInTerminal("add-model")
+              }
+            }
 
             // nothing to list: say why in full (the status line above only has room for the start of it)
             Text {
@@ -589,6 +605,19 @@ Panel {
                 tooltipText: root.active || !root.logModel ? "Follow the server log" : "Server log of " + root.logModel.id + ", the last one that ran"
                 enabled: root.logModel !== null
                 onClicked: root.inTerminal(root.followLog(root.logModel.log))
+              }
+              ActionButton {
+                text: "Connect app"; iconText: "󰌘"
+                tooltipText: root.ready ? "Set up OpenCode, Claude Code, Codex, ... for this model (asks before it writes)" : "No model is ready"
+                enabled: root.ready
+                onClicked: root.toolInTerminal("connect")
+              }
+              ActionButton {
+                text: copied.running ? "Copied" : "Copy address"; iconText: copied.running ? "󰄬" : "󰆏"
+                tooltipText: root.ready ? root.active.url + "/v1, for any app that speaks the OpenAI API" : "No model is ready"
+                enabled: root.ready
+                onClicked: { Quickshell.execDetached(["wl-copy", "--", root.active.url + "/v1"]); copied.restart() }
+                Timer { id: copied; interval: 2000 }
               }
               ActionButton {
                 text: root.updateAvailable ? "Install update" : "Check for updates"
