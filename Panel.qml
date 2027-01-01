@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -173,7 +174,7 @@ Panel {
   }
 
   onActiveChanged: if (active === null) armed = ""
-  onOpenedChanged: if (!opened) armed = ""; else { refresh(); cursorActive = false; if (!detailsProc.running) detailsProc.running = true }
+  onOpenedChanged: if (!opened) armed = ""; else { refresh(); cursorActive = false; flick.contentY = 0; if (!detailsProc.running) detailsProc.running = true }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -331,471 +332,517 @@ Panel {
       id: keys
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
-        if (!root.cursorActive) { root.cursorActive = true; return }
-        if (dy !== 0) root.cursor = Math.max(0, Math.min(root.models.length - 1, root.cursor + dy))
+        if (!root.cursorActive) root.cursorActive = true
+        else if (dy !== 0) root.cursor = Math.max(0, Math.min(root.models.length - 1, root.cursor + dy))
+        flick.showRow(root.cursor)
       }
       onActivateRequested: if (root.cursorActive && root.models[root.cursor]) root.pick(root.models[root.cursor].id)
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
-      Column {
-        id: column
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        spacing: Style.space(14)
+      // Taller than the screen (many models, the monitor open): the popup scrolls, like Omarchy's agents panel
+      Flickable {
+        id: flick
+        readonly property real reach: panel.padding - Style.space(4)   // the scroll bar sits in the popup's padding
+        anchors.fill: parent
+        anchors.rightMargin: -reach
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: interactive
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+        Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
 
-        // ---------- Hero: icon · model / status ----------
-        Item {
-          width: parent.width
-          implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight)
+        // rows sliding under a resting pointer must not take the keyboard's selection: only a pointer that moved selects
+        property point lastPointer: Qt.point(-1, -1)
+        function pointerMoved(at) {
+          var moved = Math.abs(at.x - lastPointer.x) > 1 || Math.abs(at.y - lastPointer.y) > 1
+          if (moved) lastPointer = at
+          return moved
+        }
 
-          Text {
-            id: heroIcon
-            text: "󰧑"
-            color: root.fg
-            opacity: root.ready ? 1 : 0.5
-            font.family: root.fontName
-            font.pixelSize: Style.font.display
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
+        function scrollTo(y) { contentY = Math.max(0, Math.min(contentHeight - height, y)) }
+        // the keyboard's model in view; the first one with the header above it
+        function showRow(index) {
+          var row = modelRows.itemAt(index)
+          if (!row || !interactive) return
+          var top = row.mapToItem(column, 0, 0).y, margin = Style.space(8)
+          if (index === 0) scrollTo(0)
+          else if (top - margin < contentY) scrollTo(top - margin)
+          else if (top + row.height + margin > contentY + height) scrollTo(top + row.height + margin - height)
+        }
 
-            SequentialAnimation on opacity {
-              running: root.runningCmd !== "" || (root.active !== null && !root.ready)
-              loops: Animation.Infinite
-              alwaysRunToEnd: true
-              NumberAnimation { to: 0.25; duration: 700; easing.type: Easing.InOutSine }
-              NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
-            }
-          }
+        Column {
+          id: column
+          width: flick.width - flick.reach
+          spacing: Style.space(14)
 
-          // the two things used most: the browser chat and the full terminal UI
-          Row {
-            id: heroButtons
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(6)
-
-            ActionButton {
-              text: "TUI Monitor"; iconText: "󰆍"
-              tooltipText: "strata monitor: the full terminal UI"
-              onClicked: root.inTerminal("python3 " + Util.shellQuote(root.tool) + " monitor")
-            }
-            ActionButton {
-              text: "Web UI"; iconText: "󰖟"
-              tooltipText: root.ready ? root.active.url : "No model is ready"
-              enabled: root.ready
-              onClicked: { Qt.openUrlExternally(root.active.url + "/"); root.close() }
-            }
-          }
-
-          Column {
-            id: heroLabels
-            anchors.left: heroIcon.right
-            anchors.leftMargin: Style.space(14)
-            anchors.right: heroButtons.left
-            anchors.rightMargin: Style.space(8)
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(2)
+          // ---------- Hero: icon · model / status ----------
+          Item {
+            width: parent.width
+            implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight)
 
             Text {
-              textFormat: Text.PlainText
-              text: root.active ? root.active.id : "Strata"
+              id: heroIcon
+              text: "󰧑"
               color: root.fg
+              opacity: root.ready ? 1 : 0.5
               font.family: root.fontName
-              font.pixelSize: Style.font.title
-              font.bold: true
-              elide: Text.ElideMiddle
-              width: parent.width
+              font.pixelSize: Style.font.display
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+
+              SequentialAnimation on opacity {
+                running: root.runningCmd !== "" || (root.active !== null && !root.ready)
+                loops: Animation.Infinite
+                alwaysRunToEnd: true
+                NumberAnimation { to: 0.25; duration: 700; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1.0; duration: 700; easing.type: Easing.InOutSine }
+              }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              text: root.statusText.toUpperCase()
-              color: Qt.darker(root.fg, 1.4)
-              font.family: root.fontName
-              font.pixelSize: Style.font.caption
-              font.bold: true
-              font.letterSpacing: 1.2
-              elide: Text.ElideRight
-              width: parent.width
+            // the two things used most: the browser chat and the full terminal UI
+            Row {
+              id: heroButtons
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+
+              ActionButton {
+                text: "TUI Monitor"; iconText: "󰆍"
+                tooltipText: "strata monitor: the full terminal UI"
+                onClicked: root.inTerminal("python3 " + Util.shellQuote(root.tool) + " monitor")
+              }
+              ActionButton {
+                text: "Web UI"; iconText: "󰖟"
+                tooltipText: root.ready ? root.active.url : "No model is ready"
+                enabled: root.ready
+                onClicked: { Qt.openUrlExternally(root.active.url + "/"); root.close() }
+              }
             }
-          }
-        }
 
-        PanelSeparator { foreground: root.fg }
+            Column {
+              id: heroLabels
+              anchors.left: heroIcon.right
+              anchors.leftMargin: Style.space(14)
+              anchors.right: heroButtons.left
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
 
-        // ---------- Models ----------
-        Column {
-          width: parent.width
-          spacing: Style.space(4)
+              Text {
+                textFormat: Text.PlainText
+                text: root.active ? root.active.id : "Strata"
+                color: root.fg
+                font.family: root.fontName
+                font.pixelSize: Style.font.title
+                font.bold: true
+                elide: Text.ElideMiddle
+                width: parent.width
+              }
 
-          PanelSectionHeader { text: "MODELS"; foreground: root.fg; fontFamily: root.fontName }
-
-          // nothing to list: say why in full (the status line above only has room for the start of it)
-          Text {
-            visible: root.models.length === 0
-            width: parent.width
-            textFormat: Text.PlainText
-            text: root.errorText !== "" ? root.errorText : "Asking strata…"
-            color: root.fg
-            opacity: 0.7
-            font.family: root.fontName
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.Wrap
-          }
-
-          Repeater {
-            model: root.models
-            ModelRow {
-              required property var modelData
-              required property int index
-              title: modelData.id
-              // 󰏫: patches.json changes this model; what it names, as far as the row has room
-              prompt: root.armed !== modelData.id || root.active === null ? ""
-                : root.active.id === modelData.id ? "Running. Click again to restart it"
-                : "Click again to stop " + root.active.id + " and start this"
-              subtitle: [modelData.name, root.contextLabel(modelData.context), modelData.status !== "present" ? "files incomplete" : "",
-                         (modelData.yours || []).length ? "󰏫 " + modelData.yours.join(", ") : ""]
-                .filter(function(s) { return s !== "" }).join(" · ")
-              detail: root.sizeLine(modelData.id)
-              live: root.liveLine(modelData)
-              modelState: modelData.state
-              hasCursor: root.cursorActive && root.cursor === index
-              onClicked: root.pick(modelData.id)
-              onHovered: function(h) { if (h) { root.cursorActive = true; root.cursor = index } }
-            }
-          }
-        }
-
-        PanelSeparator { foreground: root.fg }
-
-        // ---------- Server ----------
-        Column {
-          width: parent.width
-          spacing: Style.space(10)
-
-          PanelSectionHeader { text: "SERVER"; foreground: root.fg; fontFamily: root.fontName }
-
-          Flow {
-            width: parent.width
-            spacing: Style.space(6)
-
-            ActionButton {
-              text: "Stop"; iconText: "󰓛"
-              tooltipText: "Stop the running model and free GPU and RAM"
-              enabled: root.active !== null && root.runningCmd === ""
-              onClicked: root.run("Stopping", ["stop"])
-            }
-            ActionButton {
-              text: "Monitor"; iconText: "󰄪"
-              tooltipText: "Mini monitor: GPU, memory, speed and requests"
-              selected: root.monitorOpen
-              onClicked: root.monitorOpen = !root.monitorOpen
-            }
-            ActionButton {
-              text: "Log"; iconText: "󰦪"
-              tooltipText: "Follow the server log"
-              enabled: root.active !== null
-              onClicked: root.inTerminal("tail -n 200 -F " + Util.shellQuote(root.active.log))
-            }
-            ActionButton {
-              text: root.updateAvailable ? "Install update" : "Check for updates"
-              iconText: root.updateAvailable ? "󰏗" : "󰚰"
-              selected: root.updateAvailable
-              tooltipText: root.updateAvailable ? "Runs in a terminal: " + root.updateCommand
-                                                : "Only checks; nothing is installed"
-              enabled: root.runningCmd === ""
-              onClicked: {
-                if (!root.updateAvailable) { root.run("Checking for updates", ["update-check"]); return }
-                root.updateAvailable = false
-                root.inTerminal(root.updateCommand)
+              Text {
+                textFormat: Text.PlainText
+                text: root.statusText.toUpperCase()
+                color: Qt.darker(root.fg, 1.4)
+                font.family: root.fontName
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                font.letterSpacing: 1.2
+                elide: Text.ElideRight
+                width: parent.width
               }
             }
           }
 
-          // Stop when idle: fixed stops, equally spaced; the far left is "never" (idleStop off, the minutes kept)
+          PanelSeparator { foreground: root.fg }
+
+          // ---------- Models ----------
           Column {
-            id: idleBox
-            readonly property var stops: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240]
-            readonly property int liveMin: idleSlider.dragging ? stops[Math.round(idleSlider.liveValue)]
-                                                               : (root.idleStop ? root.idleStopMinutes : 0)
-            function label(min) { return min === 0 ? "Never" : min < 60 || min % 60 ? min + " min" : min / 60 + " h" }
-            function nearest(min) {   // a value set by hand may sit between stops
-              var best = 0
-              for (var i = 0; i < stops.length; i++) if (Math.abs(stops[i] - min) < Math.abs(stops[best] - min)) best = i
-              return best
-            }
             width: parent.width
             spacing: Style.space(4)
 
+            PanelSectionHeader { text: "MODELS"; foreground: root.fg; fontFamily: root.fontName }
+
+            // nothing to list: say why in full (the status line above only has room for the start of it)
+            Text {
+              visible: root.models.length === 0
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.errorText !== "" ? root.errorText : "Asking strata…"
+              color: root.fg
+              opacity: 0.7
+              font.family: root.fontName
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
+            }
+
+            Repeater {
+              id: modelRows
+              model: root.models
+              ModelRow {
+                required property var modelData
+                required property int index
+                title: modelData.id
+                // 󰏫: patches.json changes this model; what it names, as far as the row has room
+                prompt: root.armed !== modelData.id || root.active === null ? ""
+                  : root.active.id === modelData.id ? "Running. Click again to restart it"
+                  : "Click again to stop " + root.active.id + " and start this"
+                subtitle: [modelData.name, root.contextLabel(modelData.context), modelData.status !== "present" ? "files incomplete" : "",
+                           (modelData.yours || []).length ? "󰏫 " + modelData.yours.join(", ") : ""]
+                  .filter(function(s) { return s !== "" }).join(" · ")
+                detail: root.sizeLine(modelData.id)
+                live: root.liveLine(modelData)
+                modelState: modelData.state
+                hasCursor: root.cursorActive && root.cursor === index
+                onClicked: root.pick(modelData.id)
+                onPointed: function(at) { if (flick.pointerMoved(mapToItem(flick, at))) { root.cursorActive = true; root.cursor = index } }
+              }
+            }
+          }
+
+          PanelSeparator { foreground: root.fg }
+
+          // ---------- Server ----------
+          Column {
+            width: parent.width
+            spacing: Style.space(10)
+
+            PanelSectionHeader { text: "SERVER"; foreground: root.fg; fontFamily: root.fontName }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              ActionButton {
+                text: "Stop"; iconText: "󰓛"
+                tooltipText: "Stop the running model and free GPU and RAM"
+                enabled: root.active !== null && root.runningCmd === ""
+                onClicked: root.run("Stopping", ["stop"])
+              }
+              ActionButton {
+                text: "Monitor"; iconText: "󰄪"
+                tooltipText: "Mini monitor: GPU, memory, speed and requests"
+                selected: root.monitorOpen
+                onClicked: root.monitorOpen = !root.monitorOpen
+              }
+              ActionButton {
+                text: "Log"; iconText: "󰦪"
+                tooltipText: "Follow the server log"
+                enabled: root.active !== null
+                onClicked: root.inTerminal("tail -n 200 -F " + Util.shellQuote(root.active.log))
+              }
+              ActionButton {
+                text: root.updateAvailable ? "Install update" : "Check for updates"
+                iconText: root.updateAvailable ? "󰏗" : "󰚰"
+                selected: root.updateAvailable
+                tooltipText: root.updateAvailable ? "Runs in a terminal: " + root.updateCommand
+                                                  : "Only checks; nothing is installed"
+                enabled: root.runningCmd === ""
+                onClicked: {
+                  if (!root.updateAvailable) { root.run("Checking for updates", ["update-check"]); return }
+                  root.updateAvailable = false
+                  root.inTerminal(root.updateCommand)
+                }
+              }
+            }
+
+            // Stop when idle: fixed stops, equally spaced; the far left is "never" (idleStop off, the minutes kept)
+            Column {
+              id: idleBox
+              readonly property var stops: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240]
+              readonly property int liveMin: idleSlider.dragging ? stops[Math.round(idleSlider.liveValue)]
+                                                                 : (root.idleStop ? root.idleStopMinutes : 0)
+              function label(min) { return min === 0 ? "Never" : min < 60 || min % 60 ? min + " min" : min / 60 + " h" }
+              function nearest(min) {   // a value set by hand may sit between stops
+                var best = 0
+                for (var i = 0; i < stops.length; i++) if (Math.abs(stops[i] - min) < Math.abs(stops[best] - min)) best = i
+                return best
+              }
+              width: parent.width
+              spacing: Style.space(4)
+
+              Item {
+                width: parent.width
+                implicitHeight: idleTitle.implicitHeight
+                Text {
+                  id: idleTitle
+                  text: "Stop when idle"
+                  color: root.fg
+                  font.family: root.fontName
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Text {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: idleBox.label(idleBox.liveMin)
+                  color: root.fg
+                  font.family: root.fontName
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                }
+              }
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: idleBox.liveMin === 0 ? "The model keeps running until you stop it"
+                  : "Stopped after " + idleBox.label(idleBox.liveMin) + " without a request, to free GPU and RAM"
+                color: root.fg
+                opacity: 0.6
+                font.family: root.fontName
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+              PanelSlider {
+                id: idleSlider
+                bar: root.bar
+                width: parent.width
+                minimum: 0
+                maximum: idleBox.stops.length - 1
+                step: 1
+                integer: true
+                tickCount: idleBox.stops.length
+                value: root.idleStop ? idleBox.nearest(root.idleStopMinutes) : 0
+                onReleased: function(v) {
+                  var min = idleBox.stops[Math.round(v)]
+                  root.saveSettings(min === 0 ? { idleStop: false } : { idleStop: true, idleStopMinutes: min })
+                }
+              }
+            }
+
+            Toggle {
+              width: parent.width
+              label: "Start a model at login"
+              description: !root.autostart ? "No model starts by itself"
+                : root.autostartModel !== "" ? root.autostartModel + ", the last one you started here"
+                : "The next model you start here"
+              checked: root.autostart
+              foreground: root.fg
+              fontFamily: root.fontName
+              titleSize: Style.font.bodySmall
+              onClicked: root.saveSettings({ autostart: !root.autostart,
+                                             autostartModel: root.active ? root.active.id : root.autostartModel })
+            }
+          }
+
+          // ---------- Mini monitor: one `strata status` snapshot every 2 s while open ----------
+          Column {
+            id: monitor
+            visible: root.monitorOpen
+            width: parent.width
+            spacing: Style.space(8)
+
+            readonly property var s: root.snapshot || {}
+            readonly property bool live: !!(s.instance && s.instance.state)
+            readonly property var rates: s.rates || {}
+            readonly property var work: s.work || {}
+
+            PanelSeparator { foreground: root.fg }
+
             Item {
               width: parent.width
-              implicitHeight: idleTitle.implicitHeight
-              Text {
-                id: idleTitle
-                text: "Stop when idle"
-                color: root.fg
-                font.family: root.fontName
-                font.pixelSize: Style.font.bodySmall
-              }
+              implicitHeight: monHeader.implicitHeight
+              PanelSectionHeader { id: monHeader; text: "MONITOR"; foreground: root.fg; fontFamily: root.fontName }
               Text {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                text: idleBox.label(idleBox.liveMin)
+                text: "󰅖"
                 color: root.fg
+                opacity: closeMouse.containsMouse ? 1 : 0.5
                 font.family: root.fontName
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
+                font.pixelSize: Style.font.body
+                MouseArea { id: closeMouse; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; onClicked: root.monitorOpen = false }
               }
             }
+
             Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              text: idleBox.liveMin === 0 ? "The model keeps running until you stop it"
-                : "Stopped after " + idleBox.label(idleBox.liveMin) + " without a request, to free GPU and RAM"
+              visible: !monitor.live
+              text: root.active ? "Waiting for the server…" : "No server is running."
               color: root.fg
               opacity: 0.6
+              font.family: root.fontName
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: monitor.live ? (monitor.s.devices || []) : []
+              Meter {
+                required property var modelData
+                label: "VRAM · " + (modelData.name || "GPU")
+                value: root.gb(modelData.mem_used) + " / " + root.gb(modelData.mem_total) + " GB"
+                extra: [modelData.util !== null && modelData.util !== undefined ? modelData.util + "%" : "",
+                        modelData.temp ? Math.round(modelData.temp) + "°C" : "",
+                        modelData.power ? Math.round(modelData.power) + " W" : ""].filter(function(x) { return x !== "" }).join(" · ")
+                fraction: Number(modelData.mem_used || 0) / Math.max(1, Number(modelData.mem_total || 1))
+              }
+            }
+
+            Meter {
+              visible: monitor.live && !!monitor.s.ram
+              label: "RAM"
+              value: monitor.s.ram ? root.gb(monitor.s.ram.used) + " / " + root.gb(monitor.s.ram.total) + " GB" : ""
+              fraction: monitor.s.ram ? Number(monitor.s.ram.used) / Math.max(1, Number(monitor.s.ram.total)) : 0
+            }
+
+            // measured by strata-profiles itself: Strata's snapshot has no CPU; watts need a readable RAPL counter
+            Meter {
+              readonly property var cpu: monitor.s.cpu || null
+              visible: cpu !== null
+              label: "CPU · " + (cpu ? cpu.name.replace(/ \d+-Core Processor$/, "").replace(/^AMD |^Intel\(R\) Core\(TM\) /, "") : "")
+              value: cpu ? cpu.util + "%" : ""
+              extra: cpu ? [cpu.temp !== null ? Math.round(cpu.temp) + "°C" : "", cpu.power !== null ? Math.round(cpu.power) + " W" : "— W"]
+                .filter(function(x) { return x !== "" }).join(" · ") : ""
+              fraction: cpu ? cpu.util / 100 : 0
+            }
+
+            // the drive with the running model's weights: Strata reads from it when the weights do not fit in RAM
+            Meter {
+              readonly property var disk: monitor.s.cpu ? monitor.s.cpu.disk || null : null
+              visible: disk !== null
+              label: "SSD · " + (disk ? disk.model : "")
+              value: disk ? (disk.read_mbs >= 1000 ? (disk.read_mbs / 1000).toFixed(1) + " GB/s" : Math.round(disk.read_mbs) + " MB/s") + " read" : ""
+              extra: disk ? disk.util + "% busy" : ""
+              fraction: disk ? disk.util / 100 : 0
+            }
+
+            Row {
+              visible: monitor.live
+              width: parent.width
+              spacing: Style.space(16)
+              Stat { label: "PROMPT NOW"; value: root.rate(monitor.rates.prefill_tok_s) }
+              Stat { label: "GEN NOW"; value: root.rate(monitor.rates.answer_tok_s) }
+              Stat { label: "ACTIVE"; value: String(monitor.work.active || 0) }
+              Stat { label: "QUEUED"; value: String(monitor.work.queued || 0) }
+            }
+
+            // averages over the requests the server still lists: tokens over the time spent on them
+            Row {
+              readonly property var avg: root.averages(monitor.s.recent)
+              visible: monitor.live && avg.n > 0
+              width: parent.width
+              spacing: Style.space(16)
+              Stat { label: "PROMPT AVG"; value: root.rate(parent.avg.prompt) }
+              Stat { label: "GEN AVG"; value: root.rate(parent.avg.gen) }
+              Stat { label: "OVER"; value: parent.avg.n + (parent.avg.n === 1 ? " request" : " requests") + " since " + parent.avg.since }
+            }
+
+            Column {
+              visible: monitor.live && (monitor.s.recent || []).length > 0
+              width: parent.width
+              spacing: Style.space(2)
+              Text {
+                text: "RECENT REQUESTS"
+                color: root.fg
+                opacity: 0.6
+                font.family: root.fontName
+                font.pixelSize: Style.font.caption
+                font.letterSpacing: 1.2
+              }
+              Repeater {
+                model: monitor.live ? (monitor.s.recent || []).slice(0, 4) : []
+                Text {
+                  required property var modelData
+                  textFormat: Text.PlainText
+                  text: Qt.formatTime(new Date(modelData.time * 1000), "HH:mm:ss") + "   "
+                    + (modelData.prompt_tokens || 0) + " in"
+                    + (modelData.reused ? " (" + modelData.reused + " reused)" : "")
+                    + " → " + (modelData.output_tokens || 0) + " out   "
+                    + Number(modelData.duration_s || 0).toFixed(1) + " s"
+                  color: root.fg
+                  font.family: root.fontName
+                  font.pixelSize: Style.font.caption
+                }
+              }
+            }
+          }
+
+          PanelSeparator { foreground: root.fg }
+
+          // ---------- Your settings: patches.json on top of setup's configs ----------
+          Column {
+            width: parent.width
+            spacing: Style.space(10)
+
+            PanelSectionHeader { text: "YOUR SETTINGS"; foreground: root.fg; fontFamily: root.fontName }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              ActionButton {
+                text: "Edit"; iconText: "󰏫"
+                tooltipText: root.patchesPath + "\nApplied when you close the editor"
+                onClicked: root.inTerminal("f=$(python3 " + Util.shellQuote(root.tool) + " edit) && ${VISUAL:-${EDITOR:-nvim}} \"$f\" && python3 " + Util.shellQuote(root.tool) + " apply")
+              }
+              ActionButton {
+                text: "Apply"; iconText: "󰒓"
+                tooltipText: "Rebuild the patched configs and profiles; a running model picks them up on its next start"
+                enabled: root.runningCmd === ""
+                onClicked: root.run("Applying settings", ["apply"])
+              }
+              ActionButton {
+                text: "Help"; iconText: "󰋖"
+                tooltipText: "How patches.json works"
+                enabled: root.runningCmd === ""
+                onClicked: root.run("Help", ["help"])
+              }
+            }
+          }
+
+          // ---------- Output of the last inline command ----------
+          Rectangle {
+            visible: root.outputLines.length > 0
+            width: parent.width
+            implicitHeight: outputText.implicitHeight + Style.space(16)
+            radius: Style.space(6)
+            color: Style.normalFillFor(root.fg, Commons.Color.accent)
+
+            Text {
+              id: outputText
+              anchors.fill: parent
+              anchors.margins: Style.space(8)
+              textFormat: Text.PlainText
+              text: root.outputLines.join("\n")
+              color: root.fg
               font.family: root.fontName
               font.pixelSize: Style.font.caption
               wrapMode: Text.Wrap
             }
-            PanelSlider {
-              id: idleSlider
-              bar: root.bar
-              width: parent.width
-              minimum: 0
-              maximum: idleBox.stops.length - 1
-              step: 1
-              integer: true
-              tickCount: idleBox.stops.length
-              value: root.idleStop ? idleBox.nearest(root.idleStopMinutes) : 0
-              onReleased: function(v) {
-                var min = idleBox.stops[Math.round(v)]
-                root.saveSettings(min === 0 ? { idleStop: false } : { idleStop: true, idleStopMinutes: min })
-              }
-            }
-          }
 
-          Toggle {
-            width: parent.width
-            label: "Start a model at login"
-            description: !root.autostart ? "No model starts by itself"
-              : root.autostartModel !== "" ? root.autostartModel + ", the last one you started here"
-              : "The next model you start here"
-            checked: root.autostart
-            foreground: root.fg
-            fontFamily: root.fontName
-            titleSize: Style.font.bodySmall
-            onClicked: root.saveSettings({ autostart: !root.autostart,
-                                           autostartModel: root.active ? root.active.id : root.autostartModel })
-          }
-        }
-
-        // ---------- Mini monitor: one `strata status` snapshot every 2 s while open ----------
-        Column {
-          id: monitor
-          visible: root.monitorOpen
-          width: parent.width
-          spacing: Style.space(8)
-
-          readonly property var s: root.snapshot || {}
-          readonly property bool live: !!(s.instance && s.instance.state)
-          readonly property var rates: s.rates || {}
-          readonly property var work: s.work || {}
-
-          PanelSeparator { foreground: root.fg }
-
-          Item {
-            width: parent.width
-            implicitHeight: monHeader.implicitHeight
-            PanelSectionHeader { id: monHeader; text: "MONITOR"; foreground: root.fg; fontFamily: root.fontName }
-            Text {
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              text: "󰅖"
-              color: root.fg
-              opacity: closeMouse.containsMouse ? 1 : 0.5
-              font.family: root.fontName
-              font.pixelSize: Style.font.body
-              MouseArea { id: closeMouse; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; onClicked: root.monitorOpen = false }
-            }
-          }
-
-          Text {
-            visible: !monitor.live
-            text: root.active ? "Waiting for the server…" : "No server is running."
-            color: root.fg
-            opacity: 0.6
-            font.family: root.fontName
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          Repeater {
-            model: monitor.live ? (monitor.s.devices || []) : []
-            Meter {
-              required property var modelData
-              label: "VRAM · " + (modelData.name || "GPU")
-              value: root.gb(modelData.mem_used) + " / " + root.gb(modelData.mem_total) + " GB"
-              extra: [modelData.util !== null && modelData.util !== undefined ? modelData.util + "%" : "",
-                      modelData.temp ? Math.round(modelData.temp) + "°C" : "",
-                      modelData.power ? Math.round(modelData.power) + " W" : ""].filter(function(x) { return x !== "" }).join(" · ")
-              fraction: Number(modelData.mem_used || 0) / Math.max(1, Number(modelData.mem_total || 1))
-            }
-          }
-
-          Meter {
-            visible: monitor.live && !!monitor.s.ram
-            label: "RAM"
-            value: monitor.s.ram ? root.gb(monitor.s.ram.used) + " / " + root.gb(monitor.s.ram.total) + " GB" : ""
-            fraction: monitor.s.ram ? Number(monitor.s.ram.used) / Math.max(1, Number(monitor.s.ram.total)) : 0
-          }
-
-          // measured by strata-profiles itself: Strata's snapshot has no CPU; watts need a readable RAPL counter
-          Meter {
-            readonly property var cpu: monitor.s.cpu || null
-            visible: cpu !== null
-            label: "CPU · " + (cpu ? cpu.name.replace(/ \d+-Core Processor$/, "").replace(/^AMD |^Intel\(R\) Core\(TM\) /, "") : "")
-            value: cpu ? cpu.util + "%" : ""
-            extra: cpu ? [cpu.temp !== null ? Math.round(cpu.temp) + "°C" : "", cpu.power !== null ? Math.round(cpu.power) + " W" : "— W"]
-              .filter(function(x) { return x !== "" }).join(" · ") : ""
-            fraction: cpu ? cpu.util / 100 : 0
-          }
-
-          // the drive with the running model's weights: Strata reads from it when the weights do not fit in RAM
-          Meter {
-            readonly property var disk: monitor.s.cpu ? monitor.s.cpu.disk || null : null
-            visible: disk !== null
-            label: "SSD · " + (disk ? disk.model : "")
-            value: disk ? (disk.read_mbs >= 1000 ? (disk.read_mbs / 1000).toFixed(1) + " GB/s" : Math.round(disk.read_mbs) + " MB/s") + " read" : ""
-            extra: disk ? disk.util + "% busy" : ""
-            fraction: disk ? disk.util / 100 : 0
-          }
-
-          Row {
-            visible: monitor.live
-            width: parent.width
-            spacing: Style.space(16)
-            Stat { label: "PROMPT NOW"; value: root.rate(monitor.rates.prefill_tok_s) }
-            Stat { label: "GEN NOW"; value: root.rate(monitor.rates.answer_tok_s) }
-            Stat { label: "ACTIVE"; value: String(monitor.work.active || 0) }
-            Stat { label: "QUEUED"; value: String(monitor.work.queued || 0) }
-          }
-
-          // averages over the requests the server still lists: tokens over the time spent on them
-          Row {
-            readonly property var avg: root.averages(monitor.s.recent)
-            visible: monitor.live && avg.n > 0
-            width: parent.width
-            spacing: Style.space(16)
-            Stat { label: "PROMPT AVG"; value: root.rate(parent.avg.prompt) }
-            Stat { label: "GEN AVG"; value: root.rate(parent.avg.gen) }
-            Stat { label: "OVER"; value: parent.avg.n + (parent.avg.n === 1 ? " request" : " requests") + " since " + parent.avg.since }
-          }
-
-          Column {
-            visible: monitor.live && (monitor.s.recent || []).length > 0
-            width: parent.width
-            spacing: Style.space(2)
-            Text {
-              text: "RECENT REQUESTS"
-              color: root.fg
-              opacity: 0.6
-              font.family: root.fontName
-              font.pixelSize: Style.font.caption
-              font.letterSpacing: 1.2
-            }
-            Repeater {
-              model: monitor.live ? (monitor.s.recent || []).slice(0, 4) : []
-              Text {
-                required property var modelData
-                textFormat: Text.PlainText
-                text: Qt.formatTime(new Date(modelData.time * 1000), "HH:mm:ss") + "   "
-                  + (modelData.prompt_tokens || 0) + " in"
-                  + (modelData.reused ? " (" + modelData.reused + " reused)" : "")
-                  + " → " + (modelData.output_tokens || 0) + " out   "
-                  + Number(modelData.duration_s || 0).toFixed(1) + " s"
-                color: root.fg
-                font.family: root.fontName
-                font.pixelSize: Style.font.caption
-              }
-            }
-          }
-        }
-
-        PanelSeparator { foreground: root.fg }
-
-        // ---------- Your settings: patches.json on top of setup's configs ----------
-        Column {
-          width: parent.width
-          spacing: Style.space(10)
-
-          PanelSectionHeader { text: "YOUR SETTINGS"; foreground: root.fg; fontFamily: root.fontName }
-
-          Flow {
-            width: parent.width
-            spacing: Style.space(6)
-
-            ActionButton {
-              text: "Edit"; iconText: "󰏫"
-              tooltipText: root.patchesPath + "\nApplied when you close the editor"
-              onClicked: root.inTerminal("f=$(python3 " + Util.shellQuote(root.tool) + " edit) && ${VISUAL:-${EDITOR:-nvim}} \"$f\" && python3 " + Util.shellQuote(root.tool) + " apply")
-            }
-            ActionButton {
-              text: "Apply"; iconText: "󰒓"
-              tooltipText: "Rebuild the patched configs and profiles; a running model picks them up on its next start"
+            MouseArea {
+              anchors.fill: parent
               enabled: root.runningCmd === ""
-              onClicked: root.run("Applying settings", ["apply"])
-            }
-            ActionButton {
-              text: "Help"; iconText: "󰋖"
-              tooltipText: "How patches.json works"
-              enabled: root.runningCmd === ""
-              onClicked: root.run("Help", ["help"])
+              cursorShape: Qt.PointingHandCursor
+              onClicked: { root.outputLines = []; root.outputCmd = "" }
             }
           }
-        }
 
-        // ---------- Output of the last inline command ----------
-        Rectangle {
-          visible: root.outputLines.length > 0
-          width: parent.width
-          implicitHeight: outputText.implicitHeight + Style.space(16)
-          radius: Style.space(6)
-          color: Style.normalFillFor(root.fg, Commons.Color.accent)
-
+          // ---------- Footer: which Strata answers ----------
           Text {
-            id: outputText
-            anchors.fill: parent
-            anchors.margins: Style.space(8)
+            visible: (root.details.version || "") !== ""
+            width: parent.width
             textFormat: Text.PlainText
-            text: root.outputLines.join("\n")
+            text: root.details.version + " · " + String(root.details.install_dir || "").replace(Quickshell.env("HOME"), "~")
             color: root.fg
+            opacity: 0.45
             font.family: root.fontName
             font.pixelSize: Style.font.caption
-            wrapMode: Text.Wrap
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            enabled: root.runningCmd === ""
-            cursorShape: Qt.PointingHandCursor
-            onClicked: { root.outputLines = []; root.outputCmd = "" }
+            horizontalAlignment: Text.AlignRight
+            elide: Text.ElideMiddle
           }
         }
 
-        // ---------- Footer: which Strata answers ----------
-        Text {
-          visible: (root.details.version || "") !== ""
-          width: parent.width
-          textFormat: Text.PlainText
-          text: root.details.version + " · " + String(root.details.install_dir || "").replace(Quickshell.env("HOME"), "~")
-          color: root.fg
-          opacity: 0.45
-          font.family: root.fontName
-          font.pixelSize: Style.font.caption
-          horizontalAlignment: Text.AlignRight
-          elide: Text.ElideMiddle
+        // Above everything, so that the wheel scrolls over the idle slider too instead of changing it
+        Item {
+          width: flick.contentWidth
+          height: flick.contentHeight
+          WheelHandler {
+            enabled: flick.interactive
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            target: null
+            onWheel: function(event) { flick.scrollTo(flick.contentY - (event.pixelDelta.y || event.angleDelta.y / 120 * Style.space(84))) }
+          }
         }
       }
     }
@@ -878,7 +925,7 @@ Panel {
     property string modelState: "stopped"
     property bool hasCursor: false
     signal clicked()
-    signal hovered(bool h)
+    signal pointed(point at)
 
     width: parent.width
     implicitHeight: rowText.implicitHeight + Style.space(12)
@@ -957,7 +1004,7 @@ Panel {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: row.clicked()
-      onContainsMouseChanged: row.hovered(containsMouse)
+      onPositionChanged: function(mouse) { row.pointed(Qt.point(mouse.x, mouse.y)) }
     }
   }
 }
