@@ -795,7 +795,7 @@ def info():
     for m in found:
         mid = m["id"]
         st = status(mid, profs, poll=True)
-        entry = {"id": mid, "name": m.get("name", mid), "context": m.get("context_tokens"),
+        entry = {"id": mid, "name": m.get("name", mid), "context": live_context(m, patched(mid, profs)),
                  "status": m.get("component_status", ""), "state": st.get("state", "stopped"), "url": st.get("api_url", ""),
                  "log": str(RUNTIME / f"{profile_name(mid)}.server.log"), "yours": yours(patches, mid)}
         if st.get("child_pid") and entry["state"] != "stopped":
@@ -811,16 +811,36 @@ def size_gb(path):
     return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 2**30
 
 
+def live_args(model, cfg=None):
+    """The engine flags the model starts with, from our patched copy `cfg` when there is one, else from its installed
+    config.  Strata applies "user_args" over "args" at every start, so for a flag in both the last one counts."""
+    try:
+        c = json.loads((cfg or Path(model["source_config"])).read_text())
+    except (OSError, ValueError, KeyError):
+        return []
+    return [*(c.get("args") or []), *(c.get("user_args") or [])]
+
+
+def flag_value(args, flag):
+    """The value of the last `flag` in `args`, or None."""
+    return next((args[i + 1] for i in range(len(args) - 2, -1, -1) if args[i] == flag), None)
+
+
+def live_context(model, cfg=None):
+    """--max-context as the model starts; `strata models list` reports the installed config's, not the patched one."""
+    try:
+        return int(flag_value(live_args(model, cfg), "--max-context"))
+    except (TypeError, ValueError):
+        return model.get("context_tokens")
+
+
 def usable_vram(model, vram, dense_gb, cfg=None):
     """The card as the model's own headroom settings leave it, for Strata's fit (`cfg`: our copy, if any)."""
-    try:
-        args = json.loads((cfg or Path(model["source_config"])).read_text()).get("args", [])
-    except (OSError, ValueError):
-        return vram
+    args = live_args(model, cfg)
     def flag(name):
         try:
-            return float(args[args.index(name) + 1])
-        except (ValueError, IndexError):
+            return float(flag_value(args, name))
+        except (TypeError, ValueError):
             return None
     reserve, cap = flag("--vram-reserve-mib"), flag("--expert-vram")
     if reserve is not None:

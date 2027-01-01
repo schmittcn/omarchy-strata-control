@@ -327,6 +327,23 @@ assert sp.idle_seconds({}, 9999) is None
 assert sp.yours(patches, "orn-1") == ["--kv", "--mtp", "--vision", "--fast", "B", "DROP", "sampling", "vision", "--max-context"]
 assert sp.yours(patches, "coder") == ["--max-context"] and sp.yours({}, "x") == []
 
+# the context and headroom shown are those the model starts with: our patched copy over the installed config, and in
+# either Strata's user_args over args; without a readable config, what `strata models list` reports
+with tempfile.TemporaryDirectory() as d:
+    inst, copy = Path(d) / "strata-ink.json", Path(d) / "ink-0123456789ab.json"
+    inst.write_text(json.dumps({"args": ["--max-context", "32768"]}))
+    copy.write_text(json.dumps({"args": ["--native", "m", "--max-context", "81920", "--vram-reserve-mib", "1024"]}))
+    m = {"id": "ink", "context_tokens": 4096, "source_config": str(inst)}
+    assert sp.live_context(m, copy) == 81920 and sp.live_context(m) == 32768
+    assert sp.usable_vram(m, 16.0, 1.0, copy) == 15.0 and sp.usable_vram(m, 16.0, 1.0) == 16.0
+    copy.write_text(json.dumps({"args": ["--max-context", "81920", "--vram-reserve-mib", "1024"],
+                                "user_args": ["--max-context", "65536", "--vram-reserve-mib", "2048"]}))
+    assert sp.live_context(m, copy) == 65536 and sp.usable_vram(m, 16.0, 1.0, copy) == 14.0
+    for body in ('{"args": ["--max-context"]}', '{"args": ["--max-context", "x"]}', "{broken"):
+        copy.write_text(body)
+        assert sp.live_context(m, copy) == 4096, body
+    assert sp.live_context({"id": "gone", "context_tokens": 4096, "source_config": "/nonexistent"}) == 4096
+
 # idle_stop: stops the ready model past the limit; never a busy one, one under the limit, or another server's snapshot
 def run_idle(minutes, snap, inst="i1"):
     stopped, real = [], (sp.models, sp.status, sp.strata_json, sp.strata, sp.time.time)
