@@ -778,6 +778,51 @@ with tempfile.TemporaryDirectory() as d:
         os.environ.clear()
         os.environ.update(real_env)
 
+# context: one value in the exact entry, the rest of the file as it was; refused when a later entry would win
+with tempfile.TemporaryDirectory() as d:
+    real = (sp.CONF, sp.PATCHES, sp.models, sp.apply)
+    dots = Path(d) / "dotfiles.json"
+    sp.CONF, sp.PATCHES = Path(d), Path(d) / "patches.json"
+    sp.PATCHES.symlink_to(dots)
+    src = Path(d) / "src.json"
+    src.write_text(json.dumps({"args": ["--max-context", "32768"]}))
+    sp.models, sp.apply = (lambda: [{"id": i, "source_config": str(src)} for i in ("m", "n")]), (lambda ids: set(ids))
+    def ctx(mid, size):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            sp.set_context(mid, size)
+        return out.getvalue()
+    def refused(mid, size, why):
+        before = dots.read_text()
+        try:
+            ctx(mid, size)
+            assert False, (mid, size)
+        except SystemExit as e:
+            assert why in str(e), e
+        assert dots.read_text() == before
+    try:
+        text = json.dumps({"*": {"profile": {"port": 1}, "args": {"--max-context": "8192"}}, "m": {"env": {"Ä": "1"}}}, indent=1, ensure_ascii=False) + "\n"
+        dots.write_text(text)
+        assert "65536" in ctx("m", "65536")
+        new = json.loads(dots.read_text())
+        assert list(new) == ["*", "m"] and new["m"] == {"env": {"Ä": "1"}, "args": {"--max-context": "65536"}}
+        assert sp.PATCHES.is_symlink() and (Path(d) / "dotfiles.json.bak").read_text() == text
+        assert "8192" in ctx("m", "default") and dots.read_text() == text                   # back to the byte
+        ctx("n", "16384")
+        assert list(json.loads(dots.read_text())) == ["*", "m", "n"]                        # a new entry goes last, so it wins
+        assert "8192" in ctx("n", "default") and dots.read_text() == text
+        for bad in ("0", "-1", "12x", "1e5", "٣٢٧٦٨", "99999999999", ""):
+            refused("m", bad, "not a context size")
+        refused("x", "65536", "unknown model")
+        dots.write_text(json.dumps({"m": {}, "m*": {"args": {"--max-context": "4096"}}}))
+        refused("m", "65536", "comes after")
+        dots.write_text("{")
+        refused("m", "65536", "patches.json")
+        dots.unlink()
+        ctx("m", "65536")
+        assert json.loads(sp.PATCHES.read_text()) == {"m": {"args": {"--max-context": "65536"}}}
+    finally:
+        sp.CONF, sp.PATCHES, sp.models, sp.apply = real
+
 # connect: address, model and context of the server that runs, the key in the environment only; nothing when none is ready
 with tempfile.TemporaryDirectory() as d:
     real_env, real = dict(os.environ), (sp.profiles, sp.models, sp.status, sp.patched, sp.strata_json, sp.os.execvp)

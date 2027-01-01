@@ -20,6 +20,7 @@ A profile of that name that points anywhere else is the person's own: it is left
   strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start a model at login")
   strata-profiles.py crashed ID    why ID's server ended on its own since the last start, told once (for the bar's notification)
   strata-profiles.py update-check  is there a newer Strata? ($STRATA_UPDATE_CHECK, else `strata update --check`)
+  strata-profiles.py context ID N  give ID a context of N tokens in the patch file and apply it; "default" takes that out again
   strata-profiles.py connect [APP] set up an app (opencode, claude-code, ...) for the running model; asks which, and before writing
   strata-profiles.py add-model     Strata's own setup for another model, without starting it
   strata-profiles.py monitor       `strata monitor`, the terminal UI, with the resolved command
@@ -388,6 +389,54 @@ def apply(ids=None):
         ready.add(mid)
         print(f"{mid}: {'patched' if changed or want else 'unchanged'} ({len(matching(patches, mid))} patches)")
     return ready
+
+
+def with_context(patches, mid, size):
+    """`patches` with --max-context `size` in the entry for exactly `mid` (made at the end when missing); None takes the
+    flag out, and the entry too when nothing else is in it."""
+    new = json.loads(json.dumps(patches))
+    args = new.setdefault(mid, {}).setdefault("args", {})
+    if size is None:
+        args.pop("--max-context", None)
+    else:
+        args["--max-context"] = str(size)
+    if not args:
+        del new[mid]["args"]
+    if not new[mid]:
+        del new[mid]
+    return new
+
+
+def set_context(mid, size):
+    """The popup's context picker: one value in patches.json, then apply.  The file is the person's: what it says stays,
+    in its order and indent, and the version before is kept as patches.json.bak."""
+    m = next((m for m in models() if m["id"] == mid), None)
+    if not m:
+        load_patches()                          # a mistake there hides the variants: name it instead
+        sys.exit(f"unknown model {mid}")
+    if size != "default" and not (size.isascii() and size.isdigit() and 1024 <= int(size) <= 2**24):
+        sys.exit(f"{size}: not a context size in tokens")
+    tokens = None if size == "default" else int(size)
+    patches = load_patches()
+    new = with_context(patches, mid, tokens)
+    cfg = json.loads(Path(m["source_config"]).read_text())
+    for p in matching(new, mid):
+        patch_config(cfg, p)
+    now = flag_value([*(cfg.get("args") or []), *(cfg.get("user_args") or [])], "--max-context")
+    if tokens and now != str(tokens):
+        sys.exit(f"{mid}: nothing changed: another entry in {PATCHES} that comes after \"{mid}\" (or its \"user_args\") "
+                 f"sets --max-context to {now}. Change it there with Edit.")
+    if new != patches:
+        old = PATCHES.read_text() if PATCHES.exists() else ""
+        indent = re.search(r"^([ \t]+)\S", old, re.M)
+        CONF.mkdir(parents=True, exist_ok=True)
+        target = PATCHES.resolve()              # a link into someone's dotfiles stays a link
+        if old:
+            write_private(target.with_name(target.name + ".bak"), old)
+        write_private(target, json.dumps(new, indent=indent[1] if indent else 2, ensure_ascii=False) + "\n")
+    if mid not in apply([mid]):
+        sys.exit(1)
+    print(f"{mid}: context {now or 'as Strata has it'}, from its next start")
 
 
 def status(mid, profs, poll=False):
@@ -1015,6 +1064,10 @@ def details():
         weights = sum(size_gb(p) for p in {c["path"] for c in comps if c.get("name") == "native"} & paths)
         d = {"model_gb": round(weights, 1), "disk_gb": round(sum(size_gb(p) for p in paths), 1)}
         r = rows.get(base)
+        try:                                    # what Strata offers for it; the sizes all its engines take, if it does not say
+            d["contexts"] = [c for c in cat.contexts_for(r.family, r.model) if c >= 16384]
+        except Exception:
+            d["contexts"] = [32768, 65536, 131072, 262144]
         if catalog and ram:
             f = catalog.fit_on({"memory_gb": r.memory_gb if r else round(weights, 1)}, ram, usable_vram(m, vram, catalog.DENSE_GB, patched(m["id"], profs)))
             d.update(memory_gb=f["memoryGb"], vram_gb=f["vramUseGb"], ram_gb=f["ramUseGb"], spill_gb=f["spillGb"], estimate=not r)
@@ -1235,6 +1288,7 @@ if __name__ == "__main__":
     elif cmd == "edit": edit()
     elif cmd == "clean": clean()
     elif cmd == "update-check": update_check()
+    elif cmd == "context" and len(rest) == 2: set_context(*rest)
     elif cmd == "connect" and len(rest) <= 1: connect(*rest)
     elif cmd == "add-model" and not rest: os.execvp(STRATA[0], [*STRATA, "install", "--setup", "--no-start"])
     elif cmd == "monitor": os.execvp(STRATA[0], [*STRATA, "monitor", *rest])
