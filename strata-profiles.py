@@ -38,6 +38,7 @@ patches apply in file order, so put "*" first and specific ids after it:
   env      merged into the config's env; null removes a variable
   set      replaces top-level config keys; null removes the key
   profile  serving overrides for `strata profile set` (port, parallel, host, ...)
+  base     makes the entry a model of its own: its key is the new id, on the config of the installed model named here
 """
 import fnmatch
 import hashlib
@@ -187,15 +188,30 @@ def strata_json(*args):
         return {}
 
 
+def with_variants(found):
+    """The installed models plus their variants: a patches.json entry with "base": "<installed id>" is a model of its
+    own (its key is the id) that starts from that model's config, e.g. the same weights with a shorter context.  None
+    while the file has a mistake (Apply names it), and none whose profile name an installed model already has."""
+    try:
+        patches = json.loads(PATCHES.read_text()) if PATCHES.exists() else {}
+    except (OSError, ValueError):
+        return found
+    if patch_problems(patches):
+        return found
+    by_id, taken = {m["id"]: m for m in found}, {profile_name(m["id"]) for m in found}
+    return found + [{**by_id[p["base"]], "id": key, "base": p["base"]} for key, p in patches.items()
+                    if p.get("base") in by_id and profile_name(key) not in taken]
+
+
 def models():
-    return strata_json("models", "list", "--installed").get("models", [])
+    return with_variants(strata_json("models", "list", "--installed").get("models", []))
 
 
 def models_or_error():
     """(models, None), or ([], why) when the strata command does not answer: for the plugin to show."""
     p = strata("models", "list", "--installed", "--json", check=False)
     try:
-        return json.loads(p.stdout).get("models", []), None
+        return with_variants(json.loads(p.stdout).get("models", [])), None
     except ValueError:
         lines = (p.stderr or p.stdout).strip().splitlines()
         return [], lines[-1] if lines else f"no answer from: {' '.join(STRATA)} models list"
@@ -222,14 +238,25 @@ def patch_problems(patches):
     """What is wrong with patches.json, as lines for the person; a typo would otherwise do nothing, silently."""
     if not isinstance(patches, dict):
         return ["the file must be an object: {\"model-id\": {\"args\": {...}}, ...}"]
-    out = []
+    out, variants = [], {}
     for globs, patch in patches.items():
         if not isinstance(patch, dict):
             out.append(f'"{globs}": must be an object with {", ".join(PARTS)}')
             continue
         for part, body in patch.items():
             where = f'"{globs}" → "{part}"'
-            if part not in PARTS:
+            if part == "base":
+                # the key becomes a model id, so a file name and a profile name too
+                if not isinstance(body, str) or not body:
+                    out.append(f'{where}: must be the id of an installed model')
+                elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", globs):
+                    out.append(f'"{globs}": with "base" the key is a new model id: letters, digits, ".", "_" and "-" only')
+                elif profile_name(globs) in (profile_name(body), *variants):
+                    out.append(f'"{globs}": too like "{variants.get(profile_name(globs), body)}": both would be the '
+                               f'Strata profile {profile_name(globs)}; use a shorter or different id')
+                else:
+                    variants[profile_name(globs)] = globs
+            elif part not in PARTS:
                 out.append(f"{where}: unknown, use {', '.join(PARTS)}")
             elif not isinstance(body, dict):
                 out.append(f'{where}: must be an object, e.g. {{"--flag": "value"}}' if part == "args"
@@ -648,6 +675,7 @@ def failed(p):
 
 def start(mid):
     if mid not in {m["id"] for m in models()}:
+        load_patches()                          # a mistake there hides the variants: name it instead
         sys.exit(f"unknown model {mid}; known: {' '.join(m['id'] for m in models())}")
     if mid not in apply([mid]):
         sys.exit(f"{mid} not started: its profile {profile_name(mid)} is not this tool's (see above)")
@@ -855,12 +883,13 @@ def details():
         pass  # no catalog in this install: sizes only
 
     out = {"version": version, "install_dir": root, "ram_gb": ram, "vram_gb": vram, "models": {}}
-    for m in listing.get("models", []):
-        comps = strata_json("models", "inspect", m["id"]).get("components", {}).get("components", [])
+    for m in with_variants(listing.get("models", [])):
+        base = m.get("base", m["id"])           # a variant runs its base's files
+        comps = strata_json("models", "inspect", base).get("components", {}).get("components", [])
         paths = {c["path"] for c in comps if c.get("path") and Path(c["path"]).exists()}
         weights = sum(size_gb(p) for p in {c["path"] for c in comps if c.get("name") == "native"} & paths)
         d = {"model_gb": round(weights, 1), "disk_gb": round(sum(size_gb(p) for p in paths), 1)}
-        r = rows.get(m["id"])
+        r = rows.get(base)
         if catalog and ram:
             f = catalog.fit_on({"memory_gb": r.memory_gb if r else round(weights, 1)}, ram, usable_vram(m, vram, catalog.DENSE_GB, patched(m["id"], profs)))
             d.update(memory_gb=f["memoryGb"], vram_gb=f["vramUseGb"], ram_gb=f["ramUseGb"], spill_gb=f["spillGb"], estimate=not r)

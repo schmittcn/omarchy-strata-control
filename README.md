@@ -152,6 +152,32 @@ A mistake in the file (a misspelled part such as `"arg"`, an unknown `profile` s
 `-`, a list where an object belongs) stops Apply and model starts with a list of what is wrong; nothing is applied
 until it is fixed.
 
+### Variants: one model, several setups
+
+An entry with `"base"` adds a model of its own: its key is the new id, and it starts from the base model's config.
+Use it to keep setups of the same weights side by side, for example a long context for big documents and a shorter one
+that leaves the VRAM to the model's experts for faster answers:
+
+```json
+{
+  "ornith-iq4_xs-128k": {
+    "base": "ornith-iq4_xs",
+    "args": {"--max-context": "131072", "--expert-vram": "7.9"}
+  }
+}
+```
+
+The variant shows up in the popup after the installed models, and `strata-profiles start ornith-iq4_xs-128k` starts it.
+It uses the base's files, so it takes no extra disk space, and it serves the same model name, so connected apps keep
+working when you switch.
+
+- Patterns match a variant like any id (`ornith-*` changes both), so put the variant after them. An entry for the base's
+  exact id does not reach the variant.
+- The id may hold letters, digits, `.`, `_` and `-`. One that Strata's profile names cannot tell from another model's
+  (they are lower case, without dots, and cut to 64 characters) is refused, or not listed when that model is installed.
+- A base that is not installed adds nothing. Stop a variant before you remove its entry: the popup no longer shows it
+  afterwards (`strata-profiles stop` still stops it).
+
 ### Leaving VRAM for the desktop
 
 A model that fills the graphics memory leaves the desktop no room: the mouse and windows can stutter. Two arguments
