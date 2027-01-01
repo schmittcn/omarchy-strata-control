@@ -40,6 +40,7 @@ Panel {
   property var snapshot: ({})      // strata status, polled while the mini monitor is open
   property int cursor: 0
   property bool cursorActive: false
+  property string armed: ""         // the model a second click would start over the running one
   property string notifyReady: ""  // a start of this model ended well: notify once info shows its URL
 
   // the model that is not stopped (starting, ready, stopping), if any
@@ -154,13 +155,25 @@ Panel {
     proc.running = true
   }
 
+  // A click on a model (or Enter). While one runs this would stop it, work in progress included: ask for a second click.
+  function pick(id) {
+    if (proc.running) return
+    if (active !== null && armed !== id) { armed = id; disarm.restart(); return }
+    armed = ""
+    outputCmd = ""   // run() takes the same label again as "hide the output"
+    run("Starting " + id, ["start", id])
+  }
+
+  Timer { id: disarm; interval: 5000; onTriggered: root.armed = "" }
+
   function addOutput(line) {
     if (String(line).trim() === "") return
     // ponytail: keeps only the tail; full logs are in ~/.local/state/strata/runtime/
     outputLines = outputLines.concat([line]).slice(-12)
   }
 
-  onOpenedChanged: if (opened) { refresh(); cursorActive = false; if (!detailsProc.running) detailsProc.running = true }
+  onActiveChanged: if (active === null) armed = ""
+  onOpenedChanged: if (!opened) armed = ""; else { refresh(); cursorActive = false; if (!detailsProc.running) detailsProc.running = true }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -321,7 +334,7 @@ Panel {
         if (!root.cursorActive) { root.cursorActive = true; return }
         if (dy !== 0) root.cursor = Math.max(0, Math.min(root.models.length - 1, root.cursor + dy))
       }
-      onActivateRequested: if (root.cursorActive && root.models[root.cursor]) root.run("Starting " + root.models[root.cursor].id, ["start", root.models[root.cursor].id])
+      onActivateRequested: if (root.cursorActive && root.models[root.cursor]) root.pick(root.models[root.cursor].id)
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -439,6 +452,9 @@ Panel {
               required property int index
               title: modelData.id
               // 󰏫: patches.json changes this model; what it names, as far as the row has room
+              prompt: root.armed !== modelData.id || root.active === null ? ""
+                : root.active.id === modelData.id ? "Running. Click again to restart it"
+                : "Click again to stop " + root.active.id + " and start this"
               subtitle: [modelData.name, root.contextLabel(modelData.context), modelData.status !== "present" ? "files incomplete" : "",
                          (modelData.yours || []).length ? "󰏫 " + modelData.yours.join(", ") : ""]
                 .filter(function(s) { return s !== "" }).join(" · ")
@@ -446,7 +462,7 @@ Panel {
               live: root.liveLine(modelData)
               modelState: modelData.state
               hasCursor: root.cursorActive && root.cursor === index
-              onClicked: root.run("Starting " + modelData.id, ["start", modelData.id])
+              onClicked: root.pick(modelData.id)
               onHovered: function(h) { if (h) { root.cursorActive = true; root.cursor = index } }
             }
           }
@@ -856,6 +872,7 @@ Panel {
     id: row
     property string title: ""
     property string subtitle: ""
+    property string prompt: ""   // shown instead of the subtitle
     property string detail: ""
     property string live: ""
     property string modelState: "stopped"
@@ -890,9 +907,10 @@ Panel {
       }
       Text {
         textFormat: Text.PlainText
-        text: row.subtitle
+        text: row.prompt !== "" ? row.prompt : row.subtitle
         color: root.fg
-        opacity: 0.6
+        opacity: row.prompt !== "" ? 1 : 0.6
+        font.bold: row.prompt !== ""
         font.family: root.fontName
         font.pixelSize: Style.font.caption
         elide: Text.ElideRight
