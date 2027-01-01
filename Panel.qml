@@ -42,6 +42,8 @@ Panel {
   property int cursor: 0
   property bool cursorActive: false
   property string armed: ""         // the model a second click would start over the running one
+  property string editing: ""       // the model whose context sizes are shown
+  property int sizeCursor: 0        // the keyboard's place in them
   property real pickedAt: 0         // when a model was last clicked
   property string notifyReady: ""  // a start of this model ended well: notify once info shows its URL
 
@@ -80,7 +82,7 @@ Panel {
 
   function contextLabel(tokens) {
     var n = Number(tokens || 0)
-    return n >= 1024 ? Math.round(n / 1024) + "K" : ""
+    return n >= 1048576 && n % 1048576 === 0 ? n / 1048576 + "M" : n >= 1024 ? Math.round(n / 1024) + "K" : ""
   }
 
   function refresh() { if (!info.running) info.running = true }
@@ -211,6 +213,19 @@ Panel {
     run("Starting " + id, ["start", id])
   }
 
+  // the sizes to offer for a model; 0: without one of its own
+  function sizesOf(id) { return (((details.models || {})[id] || {}).contexts || [32768, 65536, 131072, 262144]).concat([0]) }
+  function editContext(m) {
+    editing = editing === m.id ? "" : m.id
+    sizeCursor = Math.max(0, sizesOf(m.id).indexOf(Number(m.context)))
+  }
+  function setContext(id, size) {
+    if (proc.running) return
+    editing = ""
+    outputCmd = ""
+    run("Setting the context", ["context", id, size ? String(size) : "default"])
+  }
+
   Timer { id: disarm; interval: 5000; onTriggered: root.armed = "" }
 
   function addOutput(line) {
@@ -220,7 +235,7 @@ Panel {
   }
 
   onActiveChanged: if (active === null) armed = ""
-  onOpenedChanged: if (!opened) armed = ""; else { refresh(); cursorActive = false; flick.contentY = 0; if (!detailsProc.running) detailsProc.running = true }
+  onOpenedChanged: if (!opened) { armed = ""; editing = "" } else { refresh(); cursorActive = false; flick.contentY = 0; if (!detailsProc.running) detailsProc.running = true }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -391,11 +406,19 @@ Panel {
       id: keys
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
+        var m = root.models[root.cursor]
         if (!root.cursorActive) root.cursorActive = true
-        else if (dy !== 0) root.cursor = Math.max(0, Math.min(root.models.length - 1, root.cursor + dy))
+        else if (dy !== 0) { root.editing = ""; root.cursor = Math.max(0, Math.min(root.models.length - 1, root.cursor + dy)) }
+        else if (m && root.editing !== m.id) { if (dx > 0) root.editContext(m) }
+        else if (m && dx < 0 && root.sizeCursor === 0) root.editing = ""
+        else if (m) root.sizeCursor = Math.min(root.sizesOf(m.id).length - 1, root.sizeCursor + dx)
         flick.showRow(root.cursor)
       }
-      onActivateRequested: if (root.cursorActive && root.models[root.cursor]) root.pick(root.models[root.cursor].id)
+      onActivateRequested: {
+        var m = root.cursorActive ? root.models[root.cursor] : null
+        if (m && root.editing === m.id) root.setContext(m.id, root.sizesOf(m.id)[root.sizeCursor])
+        else if (m) root.pick(m.id)
+      }
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -533,6 +556,8 @@ Panel {
                 id: addModel
                 anchors.right: parent.right
                 text: "Add model"; iconText: "󰐕"
+                fontSize: Style.font.caption; iconSize: Style.font.caption
+                horizontalPadding: Style.space(8); verticalPadding: Style.space(3)
                 tooltipText: "Strata's own setup in a terminal: pick and download a model"
                 onClicked: root.toolInTerminal("add-model")
               }
@@ -562,13 +587,19 @@ Panel {
                 prompt: root.armed !== modelData.id || root.active === null ? ""
                   : root.active.id === modelData.id ? "Running. Click again to restart it"
                   : "Click again to stop " + root.active.id + " and start this"
-                subtitle: [modelData.name, root.contextLabel(modelData.context), modelData.status !== "present" ? "files incomplete" : "",
+                subtitle: [modelData.name, modelData.status !== "present" ? "files incomplete" : "",
                            (modelData.yours || []).length ? "󰏫 " + modelData.yours.join(", ") : ""]
                   .filter(function(s) { return s !== "" }).join(" · ")
                 detail: root.sizeLine(modelData.id)
                 live: root.liveLine(modelData)
                 modelState: modelData.state
                 hasCursor: root.cursorActive && root.cursor === index
+                context: root.contextLabel(modelData.context)
+                sizes: root.editing === modelData.id ? root.sizesOf(modelData.id) : []
+                size: Number(modelData.context)
+                sizeCursor: hasCursor ? root.sizeCursor : -1
+                onContextClicked: root.editContext(modelData)
+                onSizePicked: function(tokens) { root.setContext(modelData.id, tokens) }
                 onClicked: root.pick(modelData.id)
                 onPointed: function(at) { if (flick.pointerMoved(mapToItem(flick, at))) { root.cursorActive = true; root.cursor = index } }
               }
@@ -1010,11 +1041,17 @@ Panel {
     property string live: ""
     property string modelState: "stopped"
     property bool hasCursor: false
+    property string context: ""
+    property var sizes: []       // context sizes to pick from, shown below the row's text; 0: no own setting
+    property int size: 0
+    property int sizeCursor: -1
     signal clicked()
     signal pointed(point at)
+    signal contextClicked()
+    signal sizePicked(int tokens)
 
     width: parent.width
-    implicitHeight: rowText.implicitHeight + Style.space(12)
+    implicitHeight: rowText.implicitHeight + Style.space(12) + (sizeBox.visible ? sizeBox.implicitHeight + Style.space(8) : 0)
     radius: Style.space(6)
     color: mouse.pressed ? Style.pressedFillFor(root.fg, Commons.Color.accent)
       : (mouse.containsMouse || hasCursor) ? Style.hoverFillFor(root.fg, Commons.Color.accent)
@@ -1027,10 +1064,14 @@ Panel {
       anchors.right: mark.left
       anchors.leftMargin: Style.space(10)
       anchors.rightMargin: Style.space(6)
-      anchors.verticalCenter: parent.verticalCenter
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(6)
       spacing: Style.space(1)
 
       Text {
+        id: rowTitle
+        width: parent.width - contextButton.width
+        elide: Text.ElideMiddle
         textFormat: Text.PlainText
         text: row.title
         color: root.fg
@@ -1081,7 +1122,7 @@ Panel {
       font.pixelSize: Style.font.body
       anchors.right: parent.right
       anchors.rightMargin: Style.space(10)
-      anchors.verticalCenter: parent.verticalCenter
+      anchors.verticalCenter: rowText.verticalCenter
     }
 
     MouseArea {
@@ -1091,6 +1132,61 @@ Panel {
       cursorShape: Qt.PointingHandCursor
       onClicked: row.clicked()
       onPositionChanged: function(mouse) { row.pointed(Qt.point(mouse.x, mouse.y)) }
+    }
+
+    ActionButton {
+      id: contextButton
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(28)   // the state mark's place
+      y: rowText.y + (rowTitle.height - height) / 2
+      text: (row.context || "Context") + (row.sizes.length ? " ▴" : " ▾")
+      tooltipText: "Context: how much text the model sees at once. Click to change it"
+      fontSize: Style.font.caption
+      horizontalPadding: Style.space(6)
+      verticalPadding: Style.space(1)
+      bordered: false
+      onClicked: row.contextClicked()
+    }
+
+    Column {
+      id: sizeBox
+      visible: row.sizes.length > 0
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: rowText.bottom
+      anchors.margins: Style.space(8)
+      spacing: Style.space(6)
+
+      Flow {
+        width: parent.width
+        spacing: Style.space(4)
+        Repeater {
+          model: row.sizes
+          ActionButton {
+            required property int modelData
+            required property int index
+            text: modelData ? root.contextLabel(modelData) : "Default"
+            tooltipText: modelData ? "" : "Without a size of its own: what your other settings or Strata say"
+            fontSize: Style.font.caption
+            horizontalPadding: Style.space(8)
+            verticalPadding: Style.space(4)
+            selected: modelData === row.size
+            hasCursor: index === row.sizeCursor
+            enabled: root.runningCmd === ""
+            onClicked: row.sizePicked(modelData)
+          }
+        }
+      }
+      Text {
+        width: parent.width
+        textFormat: Text.PlainText
+        text: "From the next start. Longer needs more VRAM; too long and the model may not start."
+        color: root.fg
+        opacity: 0.6
+        font.family: root.fontName
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.Wrap
+      }
     }
   }
 }
