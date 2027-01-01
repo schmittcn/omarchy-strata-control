@@ -314,6 +314,63 @@ bad = sp.patch_problems({"*": {"arg": {}}, "a": {"args": ["--x"]}, "b": {"args":
 assert len(bad) == 8, bad
 assert sp.patch_problems([]) and 'unknown' in bad[0] and '"prot"' in bad[4], bad
 
+# variants: an entry with "base" is a model of its own on the base's config; the globs patch it like any id
+with tempfile.TemporaryDirectory() as d:
+    real, sp.PATCHES = sp.PATCHES, Path(d) / "patches.json"
+    try:
+        v = {"*": {"args": {"--max-context": "262144"}}, "orn-*": {"args": {"--expert-vram": "6.3"}},
+             "orn-1-128k": {"base": "orn-1", "args": {"--max-context": "131072", "--expert-vram": "7.8"}},
+             "orn-gone": {"base": "nope"}, "Taken.1": {"base": "orn-1"}}
+        found = [{"id": "orn-1", "name": "Orn", "source_config": "/c/orn-1.json"}, {"id": "taken-1", "name": "T"}]
+        assert sp.patch_problems(v) == [] and sp.with_variants(found) == found            # no file yet
+        sp.PATCHES.write_text(json.dumps(v))
+        got = sp.with_variants(found)
+        # neither an unknown base nor an id whose profile name an installed model has adds anything
+        assert [m["id"] for m in got] == ["orn-1", "taken-1", "orn-1-128k"]
+        assert got[2] == {**found[0], "id": "orn-1-128k", "base": "orn-1"}
+        cfg = {"args": ["--native", "m.gguf", "--max-context", "65536"]}
+        for p in sp.matching(v, "orn-1-128k"):
+            sp.patch_config(cfg, p)
+        assert cfg["args"] == ["--native", "m.gguf", "--max-context", "131072", "--expert-vram", "7.8"], cfg["args"]
+        # the key becomes a file name and a profile name: no pattern, no path, no name its base or a variant has
+        for key in ("orn-*", "a, b", "../../x", "/abs", ".x", "a/b", "", "a\n", "orn.1", "orn-1"):
+            assert len(sp.patch_problems({key: {"base": "orn-1"}})) == 1, key
+        assert len(sp.patch_problems({"o-a.b": {"base": "orn-1"}, "o-a-b": {"base": "orn-1"}})) == 1
+        long = "m" * 60
+        assert len(sp.patch_problems({long + "-64k": {"base": long}})) == 1                # cut to the same 64 characters
+        # its size is its base's: Strata is asked about the base, never about an id it does not know
+        asked, real_strata = [], (sp.strata_json, sp.strata)
+        weights = Path(d) / "m.gguf"
+        os.truncate(os.open(weights, os.O_CREAT | os.O_WRONLY), 110 * 2**20)      # sparse
+        def fake(*a):
+            if a[:2] == ("models", "inspect"):
+                asked.append(a[2])
+                return {"components": {"components": [{"name": "native", "path": str(weights)}]}}
+            return {"models": found[:1]} if a[:2] == ("models", "list") else {}
+        sp.strata_json, sp.strata = fake, lambda *a, **k: subprocess.CompletedProcess(a, 0, "strata 1", "")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sp.details()
+            sizes = json.loads(out.getvalue())["models"]
+            assert sizes["orn-1-128k"]["disk_gb"] == sizes["orn-1"]["disk_gb"] == 0.1 and set(asked) == {"orn-1"}, sizes
+        finally:
+            sp.strata_json, sp.strata = real_strata
+        # a file with a mistake, of any shape, never breaks the model list
+        for body in ("{broken", "[]", "3", '{"x": []}', '{"x": {"base": []}}', '{"x": {"base": {}}}', '{"x": {"base": 3}}'):
+            sp.PATCHES.write_text(body)
+            assert sp.with_variants(found) == found, body
+        # starting a variant such a mistake hides names the mistake, not an unknown model
+        real_models, sp.models = sp.models, lambda: found
+        try:
+            sp.start("orn-1-128k")
+            raise AssertionError("started")
+        except SystemExit as e:
+            assert "nothing applied" in str(e), e
+        finally:
+            sp.models = real_models
+    finally:
+        sp.PATCHES = real
+
 # idle: the latest of boot, request events and finished requests; never while a request runs or with nothing known
 snap = {"instance": {"boot_time": 1000}, "work": {"active": 0, "queued": 0},
         "activity": {"events": [{"at": 1500}, {"at": 1600}]}, "recent": [{"time": 1650, "duration_s": 50}]}
