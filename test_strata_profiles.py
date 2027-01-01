@@ -855,12 +855,12 @@ with tempfile.TemporaryDirectory() as d:
             sp.connect("opencode")
         return ran.pop(), out.getvalue()
     try:
-        a, out = conn("ready", {"instance": {"id": "i"}, "engine": {"model": "live", "max_context": 4096}},
+        a, out = conn("ready", {"instance": {"id": "i"}, "model": {"id": "live", "context": 4096}},
                       {"args": ["--max-context", "8192"], "api_key": "s3cret"})
         assert a == ["connect", "opencode", "--url", "http://127.0.0.1:8095", "--model", "live", "--write", "--context", "4096",
                      "--key-env", "STRATA_CONTROL_API_KEY"], a
         assert os.environ["STRATA_CONTROL_API_KEY"] == "s3cret" and "s3cret" not in out and "8095/v1" in out
-        a, out = conn("ready", {"instance": {"id": "other"}, "engine": {"model": "x", "max_context": 1}}, {"args": ["--max-context", "8192"]})
+        a, out = conn("ready", {"instance": {"id": "other"}, "model": {"id": "x", "context": 1}}, {"args": ["--max-context", "8192"]})
         assert "conf" in a and "8192" in a and "--key-env" not in a      # another server's snapshot says nothing about ours
         try:
             conn("starting", {}, {})
