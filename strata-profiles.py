@@ -449,13 +449,16 @@ def idle_stop(minutes):
 
 def autostart_due():
     """Print "yes" when the bar may start a model by itself: the first time this is asked since login, and only when no
-    Strata profile has a live server.  The bar asks each time it loads (every monitor, shell restart or plugin update),
-    so the first call leaves a mark in $XDG_RUNTIME_DIR: the person's own folder, emptied at logout."""
+    Strata profile has a live server.  The bar asks each time it loads (every monitor, also one that comes back after
+    standby, shell restart or plugin update), so the first call leaves a mark in $XDG_RUNTIME_DIR: the person's own
+    folder, emptied some seconds after logout.  The mark names the Hyprland session, which lock, standby and hibernate
+    keep and a new login replaces, also a quick one.  Its sticky bit keeps cleaners off it (XDG Base Directory spec)."""
     folder = os.environ.get("XDG_RUNTIME_DIR")
     if not folder:
         return                                  # nowhere to remember it: never start twice
+    session = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
     try:
-        os.close(os.open(Path(folder) / "strata-control-login", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.close(os.open(Path(folder) / f"strata-control-login-{session}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o1600))
     except OSError:
         return                                  # asked before (or the mark cannot be made)
     for name in profiles() or {}:

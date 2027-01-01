@@ -623,7 +623,7 @@ with tempfile.TemporaryDirectory() as d:
 
 # autostart_due: "yes" once per login, and only when nothing runs; a shell restart or a second monitor asks again in vain
 with tempfile.TemporaryDirectory() as d:
-    real_env, real_started, sp.STARTED = os.environ.get("XDG_RUNTIME_DIR"), sp.STARTED, Path(d) / "started.json"
+    real_env, real_started, sp.STARTED = dict(os.environ), sp.STARTED, Path(d) / "started.json"
     def due(running, stale=False):
         with FakeStrata({"omarchy-a": "/s/a.json", "mine": "/s/b.json"}, running) as f:
             if stale:
@@ -633,11 +633,13 @@ with tempfile.TemporaryDirectory() as d:
             return out.getvalue().strip()
     try:
         def login(n):
-            os.environ["XDG_RUNTIME_DIR"] = str(Path(d) / n)
+            os.environ.update(XDG_RUNTIME_DIR=str(Path(d) / n), HYPRLAND_INSTANCE_SIGNATURE="h/../1")
             Path(d, n).mkdir()
         login("1")
         assert due({}) == "yes" and due({}) == ""
-        assert (Path(d) / "1" / "strata-control-login").stat().st_mode & 0o777 == 0o600
+        assert (Path(d) / "1" / "strata-control-login-h1").stat().st_mode & 0o7777 == 0o1600   # owner only, kept by cleaners
+        os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = "h2"                 # logged out and in before the folder was emptied
+        assert due({}) == "yes" and due({}) == ""
         login("2")
         assert due({"mine"}) == "" and due({}) == ""                     # a server runs, also one not ours: not later either
         login("3")
@@ -650,9 +652,8 @@ with tempfile.TemporaryDirectory() as d:
         assert due({}) == ""
     finally:
         sp.STARTED = real_started
-        os.environ.pop("XDG_RUNTIME_DIR", None)
-        if real_env is not None:
-            os.environ["XDG_RUNTIME_DIR"] = real_env
+        os.environ.clear()
+        os.environ.update(real_env)
 
 # a server this tool launched is its own while it loads, before it has an instance id: by the marker in its host's
 # environment, which no other server has

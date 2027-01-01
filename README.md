@@ -110,8 +110,9 @@ the popup, the start at login a switch.
 | `autostartModel` | empty | The model id to start. While `autostart` is on, the popup sets it to the last model you started there. |
 
 The start at login is the same as a click on the model, with the same safety checks. It happens once per login: a shell
-restart or a plugin update starts nothing, and neither does turning it on. If a model's start ever makes the PC
-unusable, set `autostart` to `false` in `shell.json` from a console (Ctrl+Alt+F3).
+restart, a plugin update, unlocking the screen or waking from standby or hibernation starts nothing, and neither does
+turning it on. If a model's start ever makes the PC unusable, set `autostart` to `false` in `shell.json` from a console
+(Ctrl+Alt+F3).
 
 ## Your model settings: patches.json
 
@@ -326,7 +327,7 @@ strata-profiles clean          stop and remove the plugin's profiles and logs (c
 | `~/.local/state/strata/runtime/omarchy-<id>.server.log` | The server log (**Log**). |
 | `strata-<id>.log` in the Strata folder | The engine log: placement, VRAM, speed. |
 | `~/.local/state/strata-control/started.json` | The servers the plugin started (owner-only): the only ones it shows, stops or signals. |
-| `$XDG_RUNTIME_DIR/strata-control-login` | An empty mark: the start at login was decided in this session. Gone after logout. |
+| `$XDG_RUNTIME_DIR/strata-control-login-<session>` | An empty mark: the start at login was decided in this session. Gone after logout. |
 | `~/.config/omarchy/shell.json` | The widget settings. |
 
 ## Troubleshooting
