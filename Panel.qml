@@ -42,6 +42,7 @@ Panel {
   property int cursor: 0
   property bool cursorActive: false
   property string armed: ""         // the model a second click would start over the running one
+  property real pickedAt: 0         // when a model was last clicked
   property string notifyReady: ""  // a start of this model ended well: notify once info shows its URL
 
   property string wasReady: ""     // the model last seen ready: when it is gone, ask whether it crashed
@@ -198,6 +199,10 @@ Panel {
   // A click on a model (or Enter). While one runs this would stop it, work in progress included: ask for a second click.
   function pick(id) {
     if (proc.running) return
+    // the second half of a double click and a held Enter are no answer to the question
+    var now = Date.now(), again = now - pickedAt < 600
+    pickedAt = now
+    if (again && armed === id) return
     if (active !== null && armed !== id) { armed = id; disarm.restart(); return }
     armed = ""
     outputCmd = ""   // run() takes the same label again as "hide the output"

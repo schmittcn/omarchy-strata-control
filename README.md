@@ -282,7 +282,7 @@ echo 'SUBSYSTEM=="powercap", ACTION=="add", RUN+="/usr/bin/chgrp wheel /sys%p/en
   readable by you only (0600 in a 0700 folder), like Strata's own profiles.
 - **What the plugin requires of Strata.** The plugin runs Strata as it is and does not change Strata's code or
   packages; it is maintained separately from Strata (report problems in Strata to Strata, see its
-  [security policy](https://github.com/Niko1221/Strata/blob/main/SECURITY.md)). But it only keeps a model running
+  [security policy](https://github.com/Niko1221/Strata/security/policy)). But it only keeps a model running
   when the Strata that serves it is safe on these points. It checks them **before it starts anything**, in the code
   and the Python the server will run on: the folder and interpreter of your `strata` command, which `strata runtime`
   starts the server with (they can differ from the folder your models are in). If one fails, nothing is started, the
