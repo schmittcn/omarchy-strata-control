@@ -53,7 +53,7 @@ tooltip names the model and its state.
 |---|---|
 | Header | The served model, its state (starting, ready, stopping) and port. **TUI Monitor** opens `strata monitor` in a terminal; **Web UI** opens the model's chat page in your browser. |
 | Models | Every model Strata knows and your [variants](#variants-one-model-several-setups): id, name, the context it starts with, size, how much VRAM and RAM it takes on this PC and its space on disk. Click one (or arrows and Enter) to start it. While a model runs, it asks for a second click: the running one is stopped first, or restarted if it is the one you clicked. ✓ marks the served one, 󰏫 one your settings change, followed by what they set (its own entries first). |
-| Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start a model at login** starts the model you started last here, once after you log in. |
+| Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal; with no model running, that of the last one that ran. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start a model at login** starts the model you started last here, once after you log in. |
 | Your settings | **Edit** opens your settings file and applies it when you close the editor. **Apply** applies it now. **Help** shows the format. |
 | Footer | Which Strata answers: version and install folder. |
 
@@ -64,7 +64,8 @@ than the screen scrolls.
 ![Stop when idle and Start a model at login](screenshots/start-at-login.png)
 
 Loading a model takes minutes. If you close the popup meanwhile, a desktop notification says how the start ended:
-ready, with a **Web UI** button, or why it did not start.
+ready, with a **Web UI** button, or why it did not start, with **Open log** when the server got far enough to write one.
+When a running model's server ends without being stopped, a notification says so, with its exit code and **Open log**.
 
 **Memory per model.** "13 GB VRAM + 27.5 GB RAM" is Strata's own estimate for this PC, the one `strata launch`
 shows. A model Strata's catalog does not know gets the same formula on the size of its weights, marked `~`. Your
@@ -317,6 +318,7 @@ strata-profiles info           JSON: models and their state
 strata-profiles details        JSON: strata version, size and memory per model
 strata-profiles status         JSON: server snapshot plus CPU
 strata-profiles autostart-due  "yes" once per login, when no model runs (for "Start a model at login")
+strata-profiles crashed ID     why ID's server ended on its own, told once (for the notification)
 strata-profiles update-check   is there a newer Strata?
 strata-profiles clean          stop and remove the plugin's profiles and logs (configs and patches.json stay)
 ```
@@ -334,6 +336,7 @@ strata-profiles clean          stop and remove the plugin's profiles and logs (c
 | `strata-<id>.log` in the Strata folder | The engine log: placement, VRAM, speed. |
 | `~/.local/state/strata-control/started.json` | The servers the plugin started (owner-only): the only ones it shows, stops or signals. |
 | `$XDG_RUNTIME_DIR/strata-control-login-<session>` | An empty mark: the start at login was decided in this session. Gone after logout. |
+| `$XDG_RUNTIME_DIR/strata-control-crash-<profile>-<time>` | An empty mark: that crash was told. Gone after logout. |
 | `~/.config/omarchy/shell.json` | The widget settings. |
 
 ## Troubleshooting

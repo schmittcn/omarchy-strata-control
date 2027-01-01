@@ -44,6 +44,18 @@ Panel {
   property string armed: ""         // the model a second click would start over the running one
   property string notifyReady: ""  // a start of this model ended well: notify once info shows its URL
 
+  property string wasReady: ""     // the model last seen ready: when it is gone, ask whether it crashed
+  property real startedAt: 0       // when the last start was asked for
+  property var failedStart: null   // { id, text } of a start that failed: told once info knows whether it wrote a log
+
+  // what Log opens: the running model's log, else the one written last, e.g. of a model that crashed or did not start
+  readonly property var logModel: {
+    if (active) return active
+    var last = null
+    for (var i = 0; i < models.length; i++) if (models[i].log_time > (last ? last.log_time : 0)) last = models[i]
+    return last
+  }
+
   // the model that is not stopped (starting, ready, stopping), if any
   readonly property var active: {
     for (var i = 0; i < models.length; i++) if (models[i].state !== "stopped") return models[i]
@@ -81,12 +93,35 @@ Panel {
     else console.log("[strata-control] cannot write shell.json: the setting lasts for this session only")
   }
 
+  // `action`: a button as [label, program, args...], or []
+  function notify(headline, body, action) {
+    Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Strata Control", "-g", "󰧑", headline, body]
+      .concat(action.length ? ["--action"].concat(action) : []))
+  }
+
+  function followLog(path) { return "tail -n 200 -F " + Util.shellQuote(path) }
+  function logAction(m) { return ["Open log", "omarchy-launch-floating-terminal-with-presentation", followLog(m.log)] }
+  function modelById(id) { return models.filter(function(x) { return x.id === id })[0] || null }
+
+  // A ready model that is gone was stopped or crashed; the helper knows which. Not seen (no answer): keep waiting.
+  function watchReady() {
+    if (runningCmd.indexOf("Starting ") === 0 || runningCmd === "Stopping") { wasReady = ""; return }
+    var m = modelById(wasReady)
+    if (m && (m.state === "stopped" || m.state === "failed") && !crashProc.running) {
+      crashProc.model = m
+      crashProc.running = true
+      wasReady = ""
+    }
+    if (active && active.state === "ready") wasReady = active.id
+  }
+
   // A start takes minutes: say how it ended when the popup is no longer open to show it.
-  function notify(headline, body, url) {
-    if (opened) return
-    var cmd = ["omarchy-notification-send", "--app-name", "Strata Control", "-g", "󰧑", headline, body]
-    if (url) cmd = cmd.concat(["--action", "Web UI", "xdg-open", url + "/"])
-    Quickshell.execDetached(cmd)
+  function tellFailedStart() {
+    if (!failedStart) return
+    var m = modelById(failedStart.id)
+    // refused before anything ran: no log of this start, the text says why
+    if (!opened) notify(failedStart.id + " did not start", failedStart.text, m && m.log_time >= startedAt ? logAction(m) : [])
+    failedStart = null
   }
 
   function parseInfo(raw) {
@@ -94,19 +129,22 @@ Panel {
       var data = JSON.parse(String(raw || ""))
       models = data.models || []
       if (notifyReady !== "") {
-        var m = models.filter(function(x) { return x.id === notifyReady })[0]
+        var m = modelById(notifyReady)
         // a poll already under way can still say "starting": wait for the next one
-        if (m && m.state === "ready") notify(m.id + " is ready", "Port " + m.url.split(":").pop(), m.url)
+        if (m && m.state === "ready" && !opened)
+          notify(m.id + " is ready", "Port " + m.url.split(":").pop(), ["Web UI", "xdg-open", m.url + "/"])
         if (!m || m.state === "ready" || m.state === "stopped") notifyReady = ""
       }
       patchesPath = data.patches || ""
       errorText = data.error ? String(data.error)
         : models.length === 0 ? "No models found: set one up with strata launch" : ""
+      watchReady()
     } catch (e) {
       // no JSON at all: the helper did not run (no python3) or crashed
       errorText = String(raw || "").trim() === "" ? "No answer from strata-profiles.py: is python3 installed?"
                                                  : "strata-profiles.py failed: run it in a terminal to see why"
     }
+    tellFailedStart()
   }
 
   function rate(tps) { return tps ? Math.round(tps) + " tok/s" : "—" }
@@ -149,6 +187,7 @@ Panel {
     if (proc.running) return
     // the same button again hides its output (Help, Apply, ...)
     if (outputCmd === label && outputLines.length > 0) { outputLines = []; outputCmd = ""; return }
+    if (args[0] === "start") startedAt = Date.now() / 1000
     runningCmd = label
     outputCmd = label
     outputLines = []
@@ -232,9 +271,10 @@ Panel {
         var id = root.runningCmd.slice(9)
         if (exitCode === 0) {
           root.notifyReady = id
+          root.wasReady = id      // also when it ends before the next poll
           if (root.autostart && root.autostartModel !== id) root.saveSettings({ autostartModel: id })
         }
-        else root.notify(id + " did not start", root.outputLines.slice(-4).join("\n"), "")
+        else root.failedStart = { id: id, text: root.outputLines.slice(-4).join("\n") }
       }
       root.runningCmd = ""
       root.refresh()
@@ -266,6 +306,18 @@ Panel {
     interval: 3000
     running: true
     onTriggered: autostartProc.running = true
+  }
+
+  // Why a model that was ready is gone; no answer when it was stopped. Told also with the popup open.
+  Process {
+    id: crashProc
+    property var model: null
+    command: ["python3", root.tool, "crashed", model ? model.id : ""]
+    environment: ({ STRATA_CLI: root.strataCommand })
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (text.trim() !== "") root.notify(crashProc.model.id + " crashed", text.trim(), root.logAction(crashProc.model))
+    }
   }
 
   // Idle stop: once a minute while a model is ready, the helper stops it after idleStopMinutes without a request
@@ -529,9 +581,9 @@ Panel {
               }
               ActionButton {
                 text: "Log"; iconText: "󰦪"
-                tooltipText: "Follow the server log"
-                enabled: root.active !== null
-                onClicked: root.inTerminal("tail -n 200 -F " + Util.shellQuote(root.active.log))
+                tooltipText: root.active || !root.logModel ? "Follow the server log" : "Server log of " + root.logModel.id + ", the last one that ran"
+                enabled: root.logModel !== null
+                onClicked: root.inTerminal(root.followLog(root.logModel.log))
               }
               ActionButton {
                 text: root.updateAvailable ? "Install update" : "Check for updates"
