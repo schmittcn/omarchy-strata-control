@@ -3,8 +3,8 @@
 
 Setup and updates rewrite the run configs in the Strata folder, so settings put
 there by hand get lost. This tool keeps them in ~/.config/strata/patches.json
-and writes a patched copy of each config to ~/.config/strata/configs/<id>.json;
-the profile omarchy-<id> points at that copy and is what `strata runtime` starts.
+and writes a patched copy of each config to ~/.config/strata/configs/
+(<id>-<hash>.json); the profile omarchy-<id> points at that copy and is what `strata runtime` starts.
 A profile of that name that points anywhere else is the person's own: it is left alone.
 
   strata-profiles.py info          JSON snapshot for the bar plugin
@@ -14,7 +14,7 @@ A profile of that name that points anywhere else is the person's own: it is left
   strata-profiles.py start ID      stop what runs, apply ID, start it and wait until ready
   strata-profiles.py stop          stop every running profile
   strata-profiles.py edit          create the patch file if missing and print its path
-  strata-profiles.py clean         stop and remove this tool's profiles, patched configs and logs; patches.json stays
+  strata-profiles.py clean         stop and remove this tool's profiles and logs; patched configs and patches.json stay
 
   strata-profiles.py idle-stop MIN stop the served model when it has had no request for MIN minutes
   strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start a model at login")
