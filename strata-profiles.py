@@ -194,6 +194,14 @@ def strata(*args, check=True):
     return p
 
 
+def become(*args):
+    """Hand the terminal over to the strata command."""
+    try:
+        os.execvp(STRATA[0], [*STRATA, *args])
+    except OSError as e:
+        sys.exit(f"{STRATA[0]}: {e.strerror}. Is Strata installed? Another place: the plugin's setting strataCommand.")
+
+
 def strata_json(*args):
     out = strata(*args, "--json", check=False).stdout
     try:
@@ -1198,7 +1206,7 @@ def connect(app=None):
     if key:
         os.environ["STRATA_CONTROL_API_KEY"] = key      # not on the command line: other accounts could read it there
         args += ["--key-env", "STRATA_CONTROL_API_KEY"]
-    os.execvp(STRATA[0], [*STRATA, *args])
+    become(*args)
 
 
 def update_check():
@@ -1297,6 +1305,6 @@ if __name__ == "__main__":
     elif cmd == "update-check": update_check()
     elif cmd == "context" and len(rest) == 2: set_context(*rest)
     elif cmd == "connect" and len(rest) <= 1: connect(*rest)
-    elif cmd == "add-model" and not rest: os.execvp(STRATA[0], [*STRATA, "install", "--setup", "--no-start"])
-    elif cmd == "monitor": os.execvp(STRATA[0], [*STRATA, "monitor", *rest])
+    elif cmd == "add-model" and not rest: become("install", "--setup", "--no-start")
+    elif cmd == "monitor": become("monitor", *rest)
     else: print(__doc__.strip()); sys.exit(0 if cmd in ("help", "-h", "--help") else 2)

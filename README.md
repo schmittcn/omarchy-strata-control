@@ -24,8 +24,8 @@ This plugin is not part of Strata and not made by its authors; it drives Strata'
 [Privacy](#privacy)): Strata 0.2.11 (2026-11-05) or newer. On an older Strata the plugin does not start the model,
 and tells you why and what to change; updating Strata fixes it.
 
-That is all you need. To change how a model runs (context, port, VRAM headroom, ...), press **Edit** under
-"Your settings": see [Your model settings](#your-model-settings-patchesjson).
+That is all you need. A model's context is at its right: click it to [pick another](#changing-the-context). For
+everything else about how a model runs (port, VRAM headroom, sampling, ...), press **Edit** under "Your settings": see [Your model settings](#your-model-settings-patchesjson).
 
 ## What you need
 
