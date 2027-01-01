@@ -770,6 +770,19 @@ with tempfile.TemporaryDirectory() as d:
         assert told() == "The server ended on its own: exit code -9" and told() == ""
         line(now + 5, " (probe (x) failed)")
         assert told().endswith(": probe (x) failed") and told() == ""
+        # a restart that fails is no crash: the bar of another monitor asks about the model that was ready before it
+        sp.STARTED.write_text(json.dumps({"omarchy-m launch": "2", "omarchy-m ready": "1"}))
+        os.utime(sp.STARTED, (now + 10, now + 10))
+        line(now + 11, " (exit code 2)")
+        assert told() == ""
+        state = "stale"
+        assert told() == ""
+        state = "stopped"
+        sp.STARTED.write_text(json.dumps({"omarchy-m launch": "3", "omarchy-m ready": "3"}))
+        os.utime(sp.STARTED, (now + 20, now + 20))
+        assert told() == ""                                                  # that line is from before this start was ready
+        line(now + 21, " (exit code 3)")
+        assert told().endswith("exit code 3") and told() == ""
         os.utime(sp.STARTED, (now + 60, now + 60))
         state = "stale"
         assert "killed" in told() and told() == ""

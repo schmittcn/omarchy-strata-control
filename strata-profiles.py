@@ -761,17 +761,23 @@ def host_says(name, since):
 
 def crashed(mid, wait=3):
     """Print why the server of `mid` ended when nobody stopped it.  The bar asks when a ready model is gone; a stop (from
-    anywhere) leaves no such line and prints nothing.  Every monitor's bar asks: a mark per crash lets one tell it."""
+    anywhere) leaves no such line and prints nothing.  Nor is a start that failed a crash: the bar that asked for it says
+    so, but another monitor's bar only sees that the model it replaced is gone.  Every monitor's bar asks: a mark per crash lets one tell it."""
     name = profile_name(mid)
     folder = os.environ.get("XDG_RUNTIME_DIR")
-    try:
-        since = STARTED.stat().st_mtime         # written when the last start became ready
-    except OSError:
-        return
     if not folder:
         return
     deadline = time.monotonic() + wait          # the host writes its line up to a second after the server is gone
-    while not (found := host_says(name, since)):
+    while True:
+        try:
+            since = STARTED.stat().st_mtime     # written when the last start became ready
+        except OSError:
+            return
+        ids = started()                         # read each time: a restart may begin while this waits
+        if ids.get(f"{name} launch") != ids.get(f"{name} ready", ids.get(f"{name} launch")):   # no "ready": from before 0.3.21
+            return
+        if found := host_says(name, since):
+            break
         if strata_json("runtime", "status", "--profile", name).get("state") == "stale":
             found = (str(int(since)), "Strata's host process for it was killed")
             break
@@ -913,6 +919,7 @@ def start(mid):
         inst = now.get("instance_id")
         if now.get("state") == "ready" and inst and now.get("owner_id") == st["owner_id"] and now.get("child_pid") == proc[0]:
             remember(name, inst)                # the one it launched
+            remember(f"{name} ready", marker)   # from here on its end is a crash, not a failed start
             p.wait()
             print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
             sys.exit(0)
