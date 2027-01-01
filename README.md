@@ -52,13 +52,15 @@ tooltip names the model and its state.
 | Part of the popup | What it does |
 |---|---|
 | Header | The served model, its state (starting, ready, stopping) and port. **TUI Monitor** opens `strata monitor` in a terminal; **Web UI** opens the model's chat page in your browser. |
-| Models | Every model Strata knows: id, name, context, size, how much VRAM and RAM it takes on this PC and its space on disk. Click one (or arrows and Enter) to start it; a running model is stopped first. ✓ marks the served one, 󰏫 one your settings change, followed by what they set (its own entries first). |
+| Models | Every model Strata knows and your [variants](#variants-one-model-several-setups): id, name, the context it starts with, size, how much VRAM and RAM it takes on this PC and its space on disk. Click one (or arrows and Enter) to start it; a running model is stopped first. ✓ marks the served one, 󰏫 one your settings change, followed by what they set (its own entries first). |
 | Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start a model at login** starts the model you started last here, once after you log in. |
 | Your settings | **Edit** opens your settings file and applies it when you close the editor. **Apply** applies it now. **Help** shows the format. |
 | Footer | Which Strata answers: version and install folder. |
 
 Command output appears below the buttons; click it, or the same button again, to close it. Keys: arrows move through
 the models, Enter starts one, Esc closes the popup.
+
+![Stop when idle and Start a model at login](screenshots/start-at-login.png)
 
 Loading a model takes minutes. If you close the popup meanwhile, a desktop notification says how the start ended:
 ready, with a **Web UI** button, or why it did not start.
@@ -79,7 +81,7 @@ The running model gets one more line, "in use": what it really takes, measured f
 - Active, queued and the last four requests.
 
 The bar itself checks the state every 30 seconds (setting below). With **Stop when idle** set, it also stops a model
-nobody has used for a while.
+nobody has used for a while; time in standby counts, so it may stop a model soon after you wake the PC.
 
 The popup follows your Omarchy theme:
 
@@ -153,7 +155,8 @@ Which engine arguments exist depends on the model; Strata's
 [docs/DETAILS.md](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md) lists them, and
 `strata models inspect <id>` names a model's run config with its current ones.
 
-After **Edit** the change is applied when you close the editor; start the model again to use it.
+After **Edit** the change is applied when you close the editor; start the model again to use it. If you change the file
+with another editor, press **Apply**: until then the list shows the old context and sizes.
 
 A mistake in the file (a misspelled part such as `"arg"`, an unknown `profile` setting, a flag without its leading
 `-`, a list where an object belongs) stops Apply and model starts with a list of what is wrong; nothing is applied
@@ -173,6 +176,8 @@ that leaves the VRAM to the model's experts for faster answers:
   }
 }
 ```
+
+![A variant in patches.json and in the model list](screenshots/variants.png)
 
 The variant shows up in the popup after the installed models, and `strata-profiles start ornith-iq4_xs-128k` starts it.
 It uses the base's files, so it takes no extra disk space, and it serves the same model name, so connected apps keep
@@ -303,7 +308,7 @@ ln -s ~/.config/omarchy/plugins/io.github.schmittcn.strata-control/strata-profil
 
 ```
 strata-profiles apply [ID..]   apply your settings (all models by default)
-strata-profiles start ID       stop what runs, apply ID, start it and wait until it is ready
+strata-profiles start ID       stop what runs, apply ID, start it and wait until it is ready (Ctrl+C: it goes on starting)
 strata-profiles stop           stop the running model
 strata-profiles idle-stop MIN  stop the running model if it has had no request for MIN minutes
 strata-profiles edit           create patches.json if missing and print its path
@@ -334,6 +339,10 @@ strata-profiles clean          stop and remove the plugin's profiles and logs (c
 
 - **"No models found".** `strata models list` (or your `strataCommand`) finds no model; set one up with Strata first.
 - **A model shows "files incomplete" or does not start.** **Log**, or `strata models inspect <id>` to check its files.
+  "files incomplete" is about Strata's own config: a model that gets its engine from your settings (`"exe"`) can show it
+  and still run.
+- **Nothing starts at login.** It starts once per login, only when no model runs and the popup knows which one: with the
+  switch on, start the model there once. Turning the switch on takes effect at the next login.
 - **"... not this tool's" when starting a model.** A profile named `omarchy-<id>` exists and points elsewhere. Move its
   file out of `~/.config/strata/profiles/` (`strata profile` has no delete) and press Apply.
 - **A model is missing that `strata` in a terminal shows** (or the other way round): the plugin uses another Strata
