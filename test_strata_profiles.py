@@ -836,6 +836,10 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         sp.CONF, sp.PATCHES, sp.models, sp.apply = real
 
+# a missing strata command is named, not a traceback
+p = subprocess.run([sys.executable, sp.__file__, "add-model"], env={**os.environ, "STRATA_CLI": "/nonexistent/strata"}, capture_output=True, text=True)
+assert p.returncode == 1 and "Is Strata installed?" in p.stderr and "Traceback" not in p.stderr, p.stderr
+
 # connect: address, model and context of the server that runs, the key in the environment only; nothing when none is ready
 with tempfile.TemporaryDirectory() as d:
     real_env, real = dict(os.environ), (sp.profiles, sp.models, sp.status, sp.patched, sp.strata_json, sp.os.execvp)
