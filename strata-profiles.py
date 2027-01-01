@@ -141,18 +141,27 @@ def profiles():
 
 def started():
     try:
-        return json.loads(STARTED.read_text())
+        d = json.loads(STARTED.read_text())
     except (OSError, ValueError):
         return {}
+    return d if isinstance(d, dict) else {}
+
+
+def remember(key, value):
+    private_dir(STARTED.parent)
+    write_private(STARTED, json.dumps({**started(), key: value}) + "\n")
 
 
 def mine(name, st):
     """Whether the live instance in runtime status `st` is this tool's: only one this tool started (its instance id is
-    in STARTED).  The runtime folder is shared, so one of the same name can come from a profile elsewhere
+    in STARTED, or, while it loads and has none yet, its host carries the marker of our last launch).  The runtime folder is shared, so one of the same name can come from a profile elsewhere
     (STRATA_PROFILE_DIR), and Strata's revision is a hash of the profile's content alone, the same for an identical
     profile in another folder: neither name nor revision tells them apart.  One started outside this tool (e.g.
     `strata runtime start --profile omarchy-<id>`) is not shown or stopped here."""
-    return bool(st.get("instance_id")) and started().get(name) == st["instance_id"]
+    ids = started()
+    marker = ids.get(f"{name} launch")
+    return (bool(st.get("instance_id")) and ids.get(name) == st["instance_id"]) or \
+        (bool(marker) and launched_by(st.get("host_pid"), marker))
 
 
 def launched_by(pid, marker):
@@ -692,6 +701,31 @@ def failed(p):
     return rc or 1
 
 
+class Quiet:
+    """A stream that may lose its reader: the shell that asked for a start can be gone before it ends."""
+    def __init__(self, stream):
+        self.stream = stream
+    def write(self, text):
+        try:
+            return self.stream.write(text)
+        except OSError:
+            return len(text)
+    def flush(self):
+        try:
+            self.stream.flush()
+        except OSError:
+            pass
+
+
+def start_apart(mid):
+    """start() in a session of its own; returns its exit code.  A shell restart kills the process the bar started, and
+    a start must not end half way: its server would run without the last checks, or stay frozen by them."""
+    try:
+        return subprocess.run([sys.executable, __file__, "start-here", mid], start_new_session=True).returncode
+    except KeyboardInterrupt:
+        sys.exit(f"{mid} goes on starting in the background; to end it: strata-profiles stop")
+
+
 def start(mid):
     if mid not in {m["id"] for m in models()}:
         load_patches()                          # a mistake there hides the variants: name it instead
@@ -727,6 +761,7 @@ def start(mid):
         sys.exit(f"{mid} not started: a server named {name} runs that this tool did not start (from the command line, "
                  "or from a profile in another STRATA_PROFILE_DIR); it is left alone")
     marker = uuid.uuid4().hex
+    remember(f"{name} launch", marker)          # ours from its first moment: shown and stoppable while it loads
     print(f"starting {mid}, loading can take a few minutes ...", flush=True)
     # Started through Strata's management bridge, not `strata runtime start`: only the bridge takes the checked
     # revision and digest, and Strata refuses the start (profile_changed_after_start_plan,
@@ -781,8 +816,7 @@ def start(mid):
             time.sleep(0.5)
         inst = now.get("instance_id")
         if now.get("state") == "ready" and inst and now.get("owner_id") == st["owner_id"] and now.get("child_pid") == proc[0]:
-            private_dir(STARTED.parent)
-            write_private(STARTED, json.dumps({**started(), name: inst}) + "\n")   # the one it launched
+            remember(name, inst)                # the one it launched
             p.wait()
             print(f"{name}: ready  instance {inst}  {now.get('api_url', '')}", flush=True)
             sys.exit(0)
@@ -868,7 +902,8 @@ def live_args(model, cfg=None):
         c = json.loads((cfg or Path(model["source_config"])).read_text())
     except (OSError, ValueError, KeyError):
         return []
-    return [*(c.get("args") or []), *(c.get("user_args") or [])]
+    lists = [c.get("args"), c.get("user_args")] if isinstance(c, dict) else []
+    return [a for part in lists if isinstance(part, list) for a in part]
 
 
 def flag_value(args, flag):
@@ -1097,7 +1132,10 @@ if __name__ == "__main__":
     elif cmd == "details": details()
     elif cmd == "status": print(json.dumps({**(strata_json("status").get("snapshot") or {}), "cpu": cpu_sample(disk=model_disk())}))
     elif cmd == "apply": apply(rest or None)
-    elif cmd == "start" and len(rest) == 1: start(rest[0])
+    elif cmd == "start" and len(rest) == 1: sys.exit(start_apart(rest[0]))
+    elif cmd == "start-here" and len(rest) == 1:
+        sys.stdout, sys.stderr = Quiet(sys.stdout), Quiet(sys.stderr)
+        start(rest[0])
     elif cmd == "stop": stop()
     elif cmd == "idle-stop" and len(rest) == 1: idle_stop(float(rest[0]))
     elif cmd == "autostart-due": autostart_due()

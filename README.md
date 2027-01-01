@@ -223,7 +223,7 @@ owner and instance the plugin checked (`strata runtime stop --if-owner-id --if-i
 that one's place is left running. Start follows its launch for as long as Strata runs it, also when Strata's own
 start command stops waiting, and through every owner the start creates (after a failed start on an engine an update
 brought, Strata starts the model again on the previous one, in the same command): each server is checked before it
-serves, or that launch is stopped. When Strata does
+serves, or that launch is stopped. A start runs on its own, so it ends properly also when the shell restarts meanwhile. When Strata does
 not report whether a server runs, the plugin does not guess "stopped": Start, Stop and `clean` leave that profile alone.
 
 ## A source checkout or fork
