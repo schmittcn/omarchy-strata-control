@@ -18,6 +18,7 @@ A profile of that name that points anywhere else is the person's own: it is left
 
   strata-profiles.py idle-stop MIN stop the served model when it has had no request for MIN minutes
   strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start a model at login")
+  strata-profiles.py crashed ID    why ID's server ended on its own since the last start, told once (for the bar's notification)
   strata-profiles.py update-check  is there a newer Strata? ($STRATA_UPDATE_CHECK, else `strata update --check`)
   strata-profiles.py monitor       `strata monitor`, the terminal UI, with the resolved command
 
@@ -692,6 +693,47 @@ def listening(pid):
     return False
 
 
+def host_says(name, since):
+    """(time, reason) of the last line in Strata's host log saying that the server of `name` ended on its own, when it
+    is not older than `since`; else None.  Strata's status says "failed" for 10 s only, then "stopped"; the log stays."""
+    try:
+        lines = (RUNTIME / f"{name}.host.log").read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) .*?: the server ended on its own(?: \((.*)\))?; this host leaves", line)
+        if m:
+            at = time.mktime(time.strptime(m[1], "%Y-%m-%dT%H:%M:%S"))
+            return (m[1], m[2] or "no reason given") if at >= int(since) else None
+    return None
+
+
+def crashed(mid, wait=3):
+    """Print why the server of `mid` ended when nobody stopped it.  The bar asks when a ready model is gone; a stop (from
+    anywhere) leaves no such line and prints nothing.  Every monitor's bar asks: a mark per crash lets one tell it."""
+    name = profile_name(mid)
+    folder = os.environ.get("XDG_RUNTIME_DIR")
+    try:
+        since = STARTED.stat().st_mtime         # written when the last start became ready
+    except OSError:
+        return
+    if not folder:
+        return
+    deadline = time.monotonic() + wait          # the host writes its line up to a second after the server is gone
+    while not (found := host_says(name, since)):
+        if strata_json("runtime", "status", "--profile", name).get("state") == "stale":
+            found = (str(int(since)), "Strata's host process for it was killed")
+            break
+        if time.monotonic() > deadline:
+            return
+        time.sleep(0.5)
+    try:
+        os.close(os.open(Path(folder) / f"strata-control-crash-{name}-{found[0]}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return                                  # told before
+    print(f"The server ended on its own: {found[1]}")
+
+
 def failed(p):
     """Wait for the start `p` (a bridge process) and say why it did not start; its exit code (1 when it has none)."""
     rc = p.wait()
@@ -882,9 +924,10 @@ def info():
     for m in found:
         mid = m["id"]
         st = status(mid, profs, poll=True)
+        log = RUNTIME / f"{profile_name(mid)}.server.log"
         entry = {"id": mid, "name": m.get("name", mid), "context": live_context(m, patched(mid, profs)),
                  "status": m.get("component_status", ""), "state": st.get("state", "stopped"), "url": st.get("api_url", ""),
-                 "log": str(RUNTIME / f"{profile_name(mid)}.server.log"), "yours": yours(patches, mid)}
+                 "log": str(log), "log_time": log.stat().st_mtime if log.exists() else 0, "yours": yours(patches, mid)}
         if st.get("child_pid") and entry["state"] != "stopped":
             entry.update(measured(st["child_pid"]))
         out["models"].append(entry)
@@ -1142,6 +1185,7 @@ if __name__ == "__main__":
     elif cmd == "stop": stop()
     elif cmd == "idle-stop" and len(rest) == 1: idle_stop(float(rest[0]))
     elif cmd == "autostart-due": autostart_due()
+    elif cmd == "crashed" and len(rest) == 1: crashed(rest[0])
     elif cmd == "edit": edit()
     elif cmd == "clean": clean()
     elif cmd == "update-check": update_check()
