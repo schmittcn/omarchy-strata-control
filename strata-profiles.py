@@ -17,6 +17,7 @@ A profile of that name that points anywhere else is the person's own: it is left
   strata-profiles.py clean         stop and remove this tool's profiles, patched configs and logs; patches.json stays
 
   strata-profiles.py idle-stop MIN stop the served model when it has had no request for MIN minutes
+  strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start a model at login")
   strata-profiles.py update-check  is there a newer Strata? ($STRATA_UPDATE_CHECK, else `strata update --check`)
   strata-profiles.py monitor       `strata monitor`, the terminal UI, with the resolved command
 
@@ -435,6 +436,24 @@ def idle_stop(minutes):
         if idle is not None and idle >= minutes * 60 and stop_exact(profile_name(m["id"]), st):
             print(f"{m['id']}: stopped after {round(idle / 60)} min without a request", flush=True)
         return
+
+
+def autostart_due():
+    """Print "yes" when the bar may start a model by itself: the first time this is asked since login, and only when no
+    Strata profile has a live server.  The bar asks each time it loads (every monitor, shell restart or plugin update),
+    so the first call leaves a mark in $XDG_RUNTIME_DIR: the person's own folder, emptied at logout."""
+    folder = os.environ.get("XDG_RUNTIME_DIR")
+    if not folder:
+        return                                  # nowhere to remember it: never start twice
+    try:
+        os.close(os.open(Path(folder) / "strata-control-login", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return                                  # asked before (or the mark cannot be made)
+    for name in profiles() or {}:
+        st = strata_json("runtime", "status", "--profile", name)
+        if live(st) is not False and st.get("state") != "stale":     # stale: what a shutdown with a model running leaves
+            return
+    print("yes")
 
 
 def image_prompts_private(root):
@@ -1081,6 +1100,7 @@ if __name__ == "__main__":
     elif cmd == "start" and len(rest) == 1: start(rest[0])
     elif cmd == "stop": stop()
     elif cmd == "idle-stop" and len(rest) == 1: idle_stop(float(rest[0]))
+    elif cmd == "autostart-due": autostart_due()
     elif cmd == "edit": edit()
     elif cmd == "clean": clean()
     elif cmd == "update-check": update_check()

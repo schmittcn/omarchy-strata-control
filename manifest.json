@@ -29,7 +29,9 @@
       "updateCommand": "strata update",
       "updateCheckCommand": "",
       "idleStop": false,
-      "idleStopMinutes": 30
+      "idleStopMinutes": 30,
+      "autostart": false,
+      "autostartModel": ""
     },
     "schema": [
       {
@@ -74,6 +76,19 @@
         "max": 1440,
         "step": 1,
         "defaultValue": 30
+      },
+      {
+        "key": "autostart",
+        "type": "boolean",
+        "label": "Start a model at login",
+        "description": "Once after you log in, unless a model already runs.",
+        "defaultValue": false
+      },
+      {
+        "key": "autostartModel",
+        "type": "string",
+        "label": "Model to start at login (the last one started in the popup)",
+        "defaultValue": ""
       }
     ]
   }
