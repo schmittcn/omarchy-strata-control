@@ -744,6 +744,40 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED = real, real_started
 
+# crashed: told once, only for a server that ended on its own after the last start; a stop leaves no line
+with tempfile.TemporaryDirectory() as d:
+    real_env, real = dict(os.environ), (sp.STARTED, sp.RUNTIME, sp.strata_json)
+    sp.STARTED, sp.RUNTIME, state = Path(d) / "started.json", Path(d), "stopped"
+    os.environ["XDG_RUNTIME_DIR"] = d
+    sp.strata_json = lambda *a: {"state": state}
+    def told():
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            sp.crashed("m", wait=0)
+        return out.getvalue().strip()
+    def line(at, why):
+        with open(Path(d) / "omarchy-m.host.log", "a") as f:
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(at))
+                    + f" [strata runtime] profile omarchy-m: the server ended on its own{why}; this host leaves in 10 s\n")
+    try:
+        now = time.time()
+        assert told() == ""                                                  # never started here
+        sp.STARTED.write_text("{}")
+        os.utime(sp.STARTED, (now, now))
+        assert told() == ""                                                  # no host log
+        line(now - 60, " (exit code 1)")
+        assert told() == ""                                                  # from before the last start
+        line(now, " (exit code -9)")
+        assert told() == "The server ended on its own: exit code -9" and told() == ""
+        line(now + 5, " (probe (x) failed)")
+        assert told().endswith(": probe (x) failed") and told() == ""
+        os.utime(sp.STARTED, (now + 60, now + 60))
+        state = "stale"
+        assert "killed" in told() and told() == ""
+    finally:
+        sp.STARTED, sp.RUNTIME, sp.strata_json = real
+        os.environ.clear()
+        os.environ.update(real_env)
+
 # apply: each version of a copy is a new file, never a rewrite, so a profile Strata does not list keeps its config;
 # a copy changed by hand is left alone and that model is not applied
 with tempfile.TemporaryDirectory() as d:
