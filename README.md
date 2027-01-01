@@ -10,8 +10,7 @@ This plugin is not part of Strata and not made by its authors; it drives Strata'
 
 ## Quick start
 
-1. Have Strata installed with at least one model (`strata launch`, see Strata's README). `strata models list` should
-   show it.
+1. Have Strata installed (see Strata's README). A model can come later: the popup's **Add model** sets one up.
 2. Install and enable the plugin:
 
    ```sh
@@ -33,8 +32,9 @@ That is all you need. To change how a model runs (context, port, VRAM headroom, 
 | Needs | For | Without it |
 |---|---|---|
 | Omarchy with its shell (the Quickshell bar) | everything | - |
-| Strata's `strata` command, 0.2.11 or newer, with at least one model set up | everything | the popup says the command is not found, or "No models found" |
+| Strata's `strata` command, 0.2.11 or newer | everything | the popup says the command is not found, or "No models found" |
 | `python3` (the system one, no packages) | the helper `strata-profiles.py` | the popup says "No answer from strata-profiles.py: is python3 installed?" |
+| `gum`, `wl-copy` (Omarchy ships both) | **Connect app**'s list, **Copy address** | name the app yourself: `strata-profiles connect opencode` |
 | `findmnt`, `lsblk` (util-linux, on every Arch install) | the SSD bar in the mini monitor | the SSD bar is left out |
 | ROCm (AMD) or `nvidia-smi` (NVIDIA) | the measured "in use" VRAM | no "in use" line; the estimate stays |
 | a readable RAPL counter | CPU watts | "— W" (see [CPU power](#cpu-power)) |
@@ -52,8 +52,8 @@ tooltip names the model and its state.
 | Part of the popup | What it does |
 |---|---|
 | Header | The served model, its state (starting, ready, stopping) and port. **TUI Monitor** opens `strata monitor` in a terminal; **Web UI** opens the model's chat page in your browser. |
-| Models | Every model Strata knows and your [variants](#variants-one-model-several-setups): id, name, the context it starts with, size, how much VRAM and RAM it takes on this PC and its space on disk. Click one (or arrows and Enter) to start it. While a model runs, it asks for a second click: the running one is stopped first, or restarted if it is the one you clicked. ✓ marks the served one, 󰏫 one your settings change, followed by what they set (its own entries first). |
-| Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal; with no model running, that of the last one that ran. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start a model at login** starts the model you started last here, once after you log in. |
+| Models | Every model Strata knows and your [variants](#variants-one-model-several-setups): id, name, the context it starts with, size, how much VRAM and RAM it takes on this PC and its space on disk. Click one (or arrows and Enter) to start it. While a model runs, it asks for a second click: the running one is stopped first, or restarted if it is the one you clicked. ✓ marks the served one, 󰏫 one your settings change, followed by what they set (its own entries first). **Add model** opens Strata's own setup in a terminal: pick a model, it downloads it and does not start it. |
+| Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal; with no model running, that of the last one that ran. **Connect app** sets up OpenCode, Codex, Claude Code, Cline and others for the running model ([more](#connecting-apps)); **Copy address** copies its API address. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start a model at login** starts the model you started last here, once after you log in. |
 | Your settings | **Edit** opens your settings file and applies it when you close the editor. **Apply** applies it now. **Help** shows the format. |
 | Footer | Which Strata answers: version and install folder. |
 
@@ -95,6 +95,15 @@ The popup follows your Omarchy theme:
 omarchy-shell io.github.schmittcn.strata-control toggle    # also: open, close
 omarchy-shell io.github.schmittcn.strata-control monitor   # open with the mini monitor
 ```
+
+### Connecting apps
+
+**Connect app** opens a terminal with the address and model name, and asks which app should use them. Strata's own
+`strata connect` then shows the settings it would write, asks, and backs up a file it replaces. The app keeps the
+model name and context it was given: connect it again after you switch to another model or change the context. If your
+server has an `api_key`, the app's settings get it too.
+
+Any other app that speaks the OpenAI API: **Copy address**, and as the model the name in the terminal.
 
 ## Widget settings
 
@@ -320,6 +329,8 @@ strata-profiles status         JSON: server snapshot plus CPU
 strata-profiles autostart-due  "yes" once per login, when no model runs (for "Start a model at login")
 strata-profiles crashed ID     why ID's server ended on its own, told once (for the notification)
 strata-profiles update-check   is there a newer Strata?
+strata-profiles connect [APP]  set up an app for the running model (asks which, and before it writes)
+strata-profiles add-model      Strata's own setup for another model, without starting it
 strata-profiles clean          stop and remove the plugin's profiles and logs (configs and patches.json stay)
 ```
 
@@ -341,7 +352,7 @@ strata-profiles clean          stop and remove the plugin's profiles and logs (c
 
 ## Troubleshooting
 
-- **"No models found".** `strata models list` (or your `strataCommand`) finds no model; set one up with Strata first.
+- **"No models found".** `strata models list` (or your `strataCommand`) finds no model; set one up with **Add model**.
 - **A model shows "files incomplete" or does not start.** **Log**, or `strata models inspect <id>` to check its files.
   "files incomplete" is about Strata's own config: a model that gets its engine from your settings (`"exe"`) can show it
   and still run.

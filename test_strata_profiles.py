@@ -778,6 +778,38 @@ with tempfile.TemporaryDirectory() as d:
         os.environ.clear()
         os.environ.update(real_env)
 
+# connect: address, model and context of the server that runs, the key in the environment only; nothing when none is ready
+with tempfile.TemporaryDirectory() as d:
+    real_env, real = dict(os.environ), (sp.profiles, sp.models, sp.status, sp.patched, sp.strata_json, sp.os.execvp)
+    cfg = Path(d) / "c.json"
+    ran = []
+    sp.profiles, sp.models, sp.patched = (lambda: {}), (lambda: [{"id": "m", "name": "conf"}]), (lambda *a: cfg)
+    sp.os.execvp = lambda f, a: ran.append(a[len(sp.STRATA):])
+    def conn(state, snap, c):
+        cfg.write_text(json.dumps(c))
+        sp.status = lambda *a: {"state": state, "instance_id": "i", "api_url": "http://127.0.0.1:8095/"}
+        sp.strata_json = lambda *a: {"snapshot": snap}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            sp.connect("opencode")
+        return ran.pop(), out.getvalue()
+    try:
+        a, out = conn("ready", {"instance": {"id": "i"}, "engine": {"model": "live", "max_context": 4096}},
+                      {"args": ["--max-context", "8192"], "api_key": "s3cret"})
+        assert a == ["connect", "opencode", "--url", "http://127.0.0.1:8095", "--model", "live", "--write", "--context", "4096",
+                     "--key-env", "STRATA_CONTROL_API_KEY"], a
+        assert os.environ["STRATA_CONTROL_API_KEY"] == "s3cret" and "s3cret" not in out and "8095/v1" in out
+        a, out = conn("ready", {"instance": {"id": "other"}, "engine": {"model": "x", "max_context": 1}}, {"args": ["--max-context", "8192"]})
+        assert "conf" in a and "8192" in a and "--key-env" not in a      # another server's snapshot says nothing about ours
+        try:
+            conn("starting", {}, {})
+            assert False, "connected to a server that is not ready"
+        except SystemExit as e:
+            assert "No model is ready" in str(e)
+    finally:
+        sp.profiles, sp.models, sp.status, sp.patched, sp.strata_json, sp.os.execvp = real
+        os.environ.clear()
+        os.environ.update(real_env)
+
 # apply: each version of a copy is a new file, never a rewrite, so a profile Strata does not list keeps its config;
 # a copy changed by hand is left alone and that model is not applied
 with tempfile.TemporaryDirectory() as d:
