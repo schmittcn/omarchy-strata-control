@@ -1176,8 +1176,9 @@ def connect(app=None):
     cfg = patched(m["id"], profs)
     snap = strata_json("status").get("snapshot") or {}
     same = (snap.get("instance") or {}).get("id") == st.get("instance_id")      # else it is another server's
-    engine = (snap.get("engine") or {}) if same else {}
-    name, context = engine.get("model") or m.get("name") or m["id"], engine.get("max_context") or live_context(m, cfg)
+    live_model = (snap.get("model") or {}) if same else {}
+    name = live_model.get("id") or m.get("name") or m["id"]
+    context = live_model.get("context") or live_context(m, cfg)     # the config may hold a size picked since the start
     try:
         key = json.loads(cfg.read_text()).get("api_key")
     except (OSError, ValueError, AttributeError):
