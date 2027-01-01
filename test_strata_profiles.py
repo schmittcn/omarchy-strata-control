@@ -396,9 +396,9 @@ with tempfile.TemporaryDirectory() as d:
     copy.write_text(json.dumps({"args": ["--max-context", "81920", "--vram-reserve-mib", "1024"],
                                 "user_args": ["--max-context", "65536", "--vram-reserve-mib", "2048"]}))
     assert sp.live_context(m, copy) == 65536 and sp.usable_vram(m, 16.0, 1.0, copy) == 14.0
-    for body in ('{"args": ["--max-context"]}', '{"args": ["--max-context", "x"]}', "{broken"):
+    for body in ('{"args": ["--max-context"]}', '{"args": ["--max-context", "x"]}', "{broken", "[]", "3", '{"args": 5}'):
         copy.write_text(body)
-        assert sp.live_context(m, copy) == 4096, body
+        assert sp.live_context(m, copy) == 4096 and sp.usable_vram(m, 16.0, 1.0, copy) == 16.0, body
     assert sp.live_context({"id": "gone", "context_tokens": 4096, "source_config": "/nonexistent"}) == 4096
 
 # idle_stop: stops the ready model past the limit; never a busy one, one under the limit, or another server's snapshot
@@ -653,6 +653,60 @@ with tempfile.TemporaryDirectory() as d:
         os.environ.pop("XDG_RUNTIME_DIR", None)
         if real_env is not None:
             os.environ["XDG_RUNTIME_DIR"] = real_env
+
+# a server this tool launched is its own while it loads, before it has an instance id: by the marker in its host's
+# environment, which no other server has
+with tempfile.TemporaryDirectory() as d:
+    real_started, sp.STARTED = sp.STARTED, Path(d) / "s" / "started.json"
+    host = subprocess.Popen(["sleep", "60"], env={**os.environ, sp.LAUNCH_ENV: "m1"})
+    try:
+        st = {"state": "starting", "owner_id": "o", "host_pid": host.pid}
+        while b"sleep" not in Path(f"/proc/{host.pid}/cmdline").read_bytes():
+            time.sleep(0.01)
+        assert not sp.mine("omarchy-a", st)
+        sp.remember("omarchy-a launch", "m1")
+        assert sp.mine("omarchy-a", st) and not sp.mine("omarchy-b", st)
+        assert not sp.mine("omarchy-a", {**st, "host_pid": os.getpid()}) and not sp.mine("omarchy-a", {"state": "starting"})
+        sp.remember("omarchy-a", "i1")
+        assert sp.mine("omarchy-a", {"instance_id": "i1"}) and sp.started()["omarchy-a launch"] == "m1"
+        assert sp.STARTED.stat().st_mode & 0o777 == 0o600
+        for body in ("[]", "3", "null", "{broken"):
+            sp.STARTED.write_text(body)
+            assert sp.started() == {} and not sp.mine("omarchy-a", st), body
+    finally:
+        host.kill()
+        host.wait()
+        sp.STARTED = real_started
+
+# a start outlives the process the bar started: killing that one (a shell restart) leaves the start running, and losing
+# its reader does not end it
+with tempfile.TemporaryDirectory() as d:
+    tool = Path(d) / "tool.py"
+    text = Path(sp.__file__).read_text()
+    fake = f"""def start(mid):
+    import time
+    print("starting", flush=True)
+    time.sleep(1)
+    print("more", flush=True)
+    Path({str(Path(d) / "done")!r}).write_text(mid)
+    sys.exit(7)
+
+
+if __name__ == "__main__":"""
+    assert text.count('if __name__ == "__main__":') == 1
+    tool.write_text(text.replace('if __name__ == "__main__":', fake))
+    p = subprocess.Popen([sys.executable, str(tool), "start", "m"], stdout=subprocess.PIPE)
+    assert p.stdout.readline() == b"starting\n"
+    p.kill()
+    p.wait()
+    p.stdout.close()
+    for _ in range(100):
+        if (Path(d) / "done").exists():
+            break
+        time.sleep(0.05)
+    assert (Path(d) / "done").read_text() == "m"
+    r = subprocess.run([sys.executable, str(tool), "start", "m"], capture_output=True, text=True)
+    assert r.returncode == 7 and r.stdout == "starting\nmore\n", r
 
 # no runtime status from Strata ("?"): never taken as stopped; stop, clean and start leave that profile alone
 with tempfile.TemporaryDirectory() as d:
