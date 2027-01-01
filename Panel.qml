@@ -730,10 +730,10 @@ Panel {
 
             Toggle {
               width: parent.width
-              label: "Start a model at login"
-              description: !root.autostart ? "No model starts by itself"
-                : root.autostartModel !== "" ? root.autostartModel + ", the last one you started here"
-                : "The next model you start here"
+              label: "Start last used model at login"
+              description: !root.autostart ? "Off"
+                : root.autostartModel !== "" ? "Will start " + root.autostartModel
+                : "No model yet: start one here once to set it"
               checked: root.autostart
               foreground: root.fg
               fontFamily: root.fontName

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.schmittcn.strata-control",
   "name": "Strata Control",
-  "version": "0.3.23",
+  "version": "0.3.24",
   "author": "schmittcn",
   "license": "Apache-2.0",
   "description": "Strata local LLM server in the bar: start and stop models, follow the log, and keep your own settings in a patch file that survives updates.",
@@ -80,7 +80,7 @@
       {
         "key": "autostart",
         "type": "boolean",
-        "label": "Start a model at login",
+        "label": "Start last used model at login",
         "description": "Once after you log in, unless a model already runs.",
         "defaultValue": false
       },

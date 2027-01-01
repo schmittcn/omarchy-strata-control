@@ -17,7 +17,7 @@ A profile of that name that points anywhere else is the person's own: it is left
   strata-profiles.py clean         stop and remove this tool's profiles and logs; patched configs and patches.json stay
 
   strata-profiles.py idle-stop MIN stop the served model when it has had no request for MIN minutes
-  strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start a model at login")
+  strata-profiles.py autostart-due "yes" once per login, when no model runs (the bar plugin's "Start last used model at login")
   strata-profiles.py crashed ID    why ID's server ended on its own since the last start, told once (for the bar's notification)
   strata-profiles.py update-check  is there a newer Strata? ($STRATA_UPDATE_CHECK, else `strata update --check`)
   strata-profiles.py context ID N  give ID a context of N tokens in the patch file and apply it; "default" takes that out again

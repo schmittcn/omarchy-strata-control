@@ -53,7 +53,7 @@ tooltip names the model and its state.
 |---|---|
 | Header | The served model, its state (starting, ready, stopping) and port. **TUI Monitor** opens `strata monitor` in a terminal; **Web UI** opens the model's chat page in your browser. |
 | Models | Every model Strata knows and your [variants](#variants-one-model-several-setups): id, name, the context it starts with, size, how much VRAM and RAM it takes on this PC and its space on disk. Click one (or arrows and Enter) to start it. While a model runs, it asks for a second click: the running one is stopped first, or restarted if it is the one you clicked. ✓ marks the served one, 󰏫 one your settings change, followed by what they set (its own entries first). The size at the right, e.g. "128K ▾", is its context: click it to [pick another](#changing-the-context). **Add model** opens Strata's own setup in a terminal: pick a model, it downloads it and does not start it. |
-| Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal; with no model running, that of the last one that ran. **Connect app** sets up OpenCode, Codex, Claude Code, Cline and others for the running model ([more](#connecting-apps)); **Copy address** copies its API address. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start a model at login** starts the model you started last here, once after you log in. |
+| Server | **Stop** frees GPU and RAM. **Monitor** opens the mini monitor. **Log** follows the server log in a terminal; with no model running, that of the last one that ran. **Connect app** sets up OpenCode, Codex, Claude Code, Cline and others for the running model ([more](#connecting-apps)); **Copy address** copies its API address. **Check for updates** only asks; when there is one, the button becomes **Install update**, which runs the update in a terminal. **Stop when idle** stops the model after that long without a request; Never keeps it running. **Start last used model at login** starts the model you last started in the popup, once after you log in. Turned on while a model runs, it takes that one. With no model remembered yet nothing starts at login; the popup says so until you start one there. |
 | Your settings | **Edit** opens your settings file and applies it when you close the editor. **Apply** applies it now. **Help** shows the format. |
 | Footer | Which Strata answers: version and install folder. |
 
@@ -61,7 +61,7 @@ Command output appears below the buttons; click it, or the same button again, to
 the models, Enter starts one (twice while a model runs), right opens its context sizes (left and right move, Enter picks), Esc closes the popup. A popup taller
 than the screen scrolls.
 
-![Stop when idle and Start a model at login](screenshots/start-at-login.png)
+![Stop when idle and Start last used model at login](screenshots/start-at-login.png)
 
 Loading a model takes minutes. If you close the popup meanwhile, a desktop notification says how the start ended:
 ready, with a **Web UI** button, or why it did not start, with **Open log** when the server got far enough to write one.
@@ -340,7 +340,7 @@ strata-profiles edit           create patches.json if missing and print its path
 strata-profiles info           JSON: models and their state
 strata-profiles details        JSON: strata version, size and memory per model
 strata-profiles status         JSON: server snapshot plus CPU
-strata-profiles autostart-due  "yes" once per login, when no model runs (for "Start a model at login")
+strata-profiles autostart-due  "yes" once per login, when no model runs (for "Start last used model at login")
 strata-profiles crashed ID     why ID's server ended on its own, told once (for the notification)
 strata-profiles update-check   is there a newer Strata?
 strata-profiles context ID N   give a model a context of N tokens ("default": no own size)
