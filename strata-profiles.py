@@ -379,7 +379,7 @@ def stop():
         elif live(st) and mine(name, st):
             print(f"stopping {name.removeprefix(PREFIX)} ...", flush=True)
             stop_exact(name, st)
-        elif live(st):
+        elif live(st) and st.get("state") != "stale":
             print(f"{name}: a server of this name runs that this tool did not start: left alone", flush=True)
 
 
@@ -670,10 +670,13 @@ def start(mid):
     if why:
         sys.exit(f"{mid} not started, because\n- " + "\n- ".join(why) + "\nSee Privacy in the plugin's README.")
     stop()
-    now = live(strata_json("runtime", "status", "--profile", name))
+    st = strata_json("runtime", "status", "--profile", name)
+    now = live(st)
     if now is None:
         sys.exit(f"{mid} not started: Strata gave no runtime status for {name}")
-    if now:
+    # A stale record (its host was killed, e.g. by a session restart) is no server: Strata's start clears it once the
+    # old server has exited, and refuses while it is still there; it never ends one.
+    if now and st.get("state") != "stale":
         sys.exit(f"{mid} not started: a server named {name} runs that this tool did not start (from the command line, "
                  "or from a profile in another STRATA_PROFILE_DIR); it is left alone")
     marker = uuid.uuid4().hex

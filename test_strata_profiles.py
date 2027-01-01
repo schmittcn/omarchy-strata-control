@@ -448,7 +448,20 @@ with tempfile.TemporaryDirectory() as d:
                 raise AssertionError("started over a server not ours")
             except SystemExit as e:
                 assert "left alone" in str(e), e
+            # a stale record (host killed by a session restart) is no server: start goes on to Strata's start, which
+            # clears it only once the old server is gone
+            real_json, real_bridge = f.json, sp.bridge
+            sp.strata_json = lambda *a: {"state": "stale", "error": "owner_host_lost"} if a[:2] == ("runtime", "status") \
+                else real_json(*a)
+            sp.bridge = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bridge"))
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sp.start("b")
+                raise AssertionError("not started")
+            except RuntimeError as e:
+                assert str(e) == "bridge", e
             finally:
+                sp.strata_json, sp.bridge = real_json, real_bridge
                 sp.apply = real_apply
                 sp.launch_python, sp.refusals = real_checks
                 sp.start_plan = real_plan
