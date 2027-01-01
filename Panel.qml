@@ -23,6 +23,8 @@ Panel {
   readonly property string updateCheckCommand: setting("updateCheckCommand", "")   // empty: `strata update --check`, summed up
   readonly property bool idleStop: setting("idleStop", false) === true
   readonly property int idleStopMinutes: Math.max(1, Number(setting("idleStopMinutes", 30)))
+  readonly property bool autostart: setting("autostart", false) === true
+  readonly property string autostartModel: String(setting("autostartModel", ""))   // the last one started here
   property bool updateAvailable: false   // the last check said so: the Update button installs instead of checking
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string fontName: bar ? bar.fontFamily : Style.font.family
@@ -214,7 +216,10 @@ Panel {
         root.updateAvailable = /update available/i.test(root.outputLines.join("\n"))
       if (root.runningCmd.indexOf("Starting ") === 0) {
         var id = root.runningCmd.slice(9)
-        if (exitCode === 0) root.notifyReady = id
+        if (exitCode === 0) {
+          root.notifyReady = id
+          if (root.autostart && root.autostartModel !== id) root.saveSettings({ autostartModel: id })
+        }
         else root.notify(id + " did not start", root.outputLines.slice(-4).join("\n"), "")
       }
       root.runningCmd = ""
@@ -228,6 +233,25 @@ Panel {
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refresh()
+  }
+
+  // Start at login: asked at every load, also with the setting off, so that turning it on later and restarting the shell
+  // starts nothing; the helper says yes once per login. The bar sets `settings` after the widget has loaded: wait for it.
+  Process {
+    id: autostartProc
+    command: ["python3", root.tool, "autostart-due"]
+    environment: ({ STRATA_CLI: root.strataCommand })
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (text.trim() === "yes" && root.autostart && root.autostartModel !== "")
+        root.run("Starting " + root.autostartModel, ["start", root.autostartModel])
+    }
+  }
+
+  Timer {
+    interval: 3000
+    running: true
+    onTriggered: autostartProc.running = true
   }
 
   // Idle stop: once a minute while a model is ready, the helper stops it after idleStopMinutes without a request
@@ -535,6 +559,20 @@ Panel {
                 root.saveSettings(min === 0 ? { idleStop: false } : { idleStop: true, idleStopMinutes: min })
               }
             }
+          }
+
+          Toggle {
+            width: parent.width
+            label: "Start a model at login"
+            description: !root.autostart ? "No model starts by itself"
+              : root.autostartModel !== "" ? root.autostartModel + ", the last one you started here"
+              : "The next model you start here"
+            checked: root.autostart
+            foreground: root.fg
+            fontFamily: root.fontName
+            titleSize: Style.font.bodySmall
+            onClicked: root.saveSettings({ autostart: !root.autostart,
+                                           autostartModel: root.active ? root.active.id : root.autostartModel })
           }
         }
 

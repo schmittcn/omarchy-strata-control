@@ -547,6 +547,39 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED = real, real_started
 
+# autostart_due: "yes" once per login, and only when nothing runs; a shell restart or a second monitor asks again in vain
+with tempfile.TemporaryDirectory() as d:
+    real_env, real_started, sp.STARTED = os.environ.get("XDG_RUNTIME_DIR"), sp.STARTED, Path(d) / "started.json"
+    def due(running, stale=False):
+        with FakeStrata({"omarchy-a": "/s/a.json", "mine": "/s/b.json"}, running) as f:
+            if stale:
+                sp.strata_json = lambda *a: {"state": "stale"} if a[:2] == ("runtime", "status") else f.json(*a)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sp.autostart_due()
+            return out.getvalue().strip()
+    try:
+        def login(n):
+            os.environ["XDG_RUNTIME_DIR"] = str(Path(d) / n)
+            Path(d, n).mkdir()
+        login("1")
+        assert due({}) == "yes" and due({}) == ""
+        assert (Path(d) / "1" / "strata-control-login").stat().st_mode & 0o777 == 0o600
+        login("2")
+        assert due({"mine"}) == "" and due({}) == ""                     # a server runs, also one not ours: not later either
+        login("3")
+        assert due({"mine": "?"}) == ""                                  # no status: not taken as stopped
+        login("4")
+        assert due({}, stale=True) == "yes"                              # the PC was shut down with a model running
+        os.environ["XDG_RUNTIME_DIR"] = str(Path(d) / "missing")
+        assert due({}) == ""
+        del os.environ["XDG_RUNTIME_DIR"]
+        assert due({}) == ""
+    finally:
+        sp.STARTED = real_started
+        os.environ.pop("XDG_RUNTIME_DIR", None)
+        if real_env is not None:
+            os.environ["XDG_RUNTIME_DIR"] = real_env
+
 # no runtime status from Strata ("?"): never taken as stopped; stop, clean and start leave that profile alone
 with tempfile.TemporaryDirectory() as d:
     real, real_started = (sp.PROFILES, sp.RUNTIME, sp.CONFIGS), sp.STARTED
