@@ -58,7 +58,8 @@ tooltip names the model and its state.
 | Footer | Which Strata answers: version and install folder. |
 
 Command output appears below the buttons; click it, or the same button again, to close it. Keys: arrows move through
-the models, Enter starts one (twice while a model runs), Esc closes the popup.
+the models, Enter starts one (twice while a model runs), Esc closes the popup. A popup taller
+than the screen scrolls.
 
 ![Stop when idle and Start a model at login](screenshots/start-at-login.png)
 
